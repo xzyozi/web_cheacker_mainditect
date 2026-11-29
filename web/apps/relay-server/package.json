@@ -1,0 +1,24 @@
+{
+  "name": "@wcm/relay-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "wcm-relay-server": "./dist/cli.js"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@csu/relay": "file:../../../libs/control-sync-ui/packages/relay"
+  }
+}

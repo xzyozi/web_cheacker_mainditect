@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 import logging
@@ -64,6 +65,25 @@ CREATE TABLE IF NOT EXISTS relay_events (
     payload_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
     UNIQUE(room_key, seq)
+);
+
+CREATE TABLE IF NOT EXISTS relay_control_responses (
+    room_key TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    control_seq INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (room_key, request_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_relay_control_responses_expires
+    ON relay_control_responses (expires_at);
+
+CREATE TABLE IF NOT EXISTS relay_event_dedup (
+    room_key TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    event_seq INTEGER NOT NULL,
+    PRIMARY KEY (room_key, target_id, event_id)
 );
 """
 
@@ -168,6 +188,93 @@ def _normalize_job(row: sqlite3.Row) -> dict[str, Any]:
         "error_message": row["error_message"],
         "summary": summary if isinstance(summary, dict) else {},
     }
+
+
+def _require_non_empty_str(value: Any, field: str, *, forbid_nul: bool = False) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field} must be a non-empty string.")
+    if forbid_nul and "\x00" in value:
+        raise ValueError(f"{field} must not contain NUL bytes.")
+    return value
+
+
+def _require_int(value: Any, field: str, *, min_value: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{field} must be an integer.")
+    if min_value is not None and value < min_value:
+        raise ValueError(f"{field} must be >= {min_value}.")
+    return value
+
+
+def _require_optional_int(value: Any, field: str) -> int | None:
+    if value is None:
+        return None
+    return _require_int(value, field)
+
+
+def _require_optional_str(value: Any, field: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a string or null.")
+    return value
+
+
+def _normalize_relay_room_key(tenant_id: str | None, room_id: str) -> tuple[str | None, str, str]:
+    clean_room = _require_non_empty_str(room_id, "roomId", forbid_nul=True)
+    if tenant_id is None or tenant_id == "":
+        clean_tenant: str | None = None
+    else:
+        clean_tenant = _require_non_empty_str(tenant_id, "tenantId", forbid_nul=True)
+    return clean_tenant, clean_room, f"{clean_tenant or ''}\u0000{clean_room}"
+
+
+def _extract_room_key(room: Any) -> tuple[str | None, str, str]:
+    if not isinstance(room, dict):
+        raise ValueError("room must be an object.")
+    tenant_raw = room.get("tenantId")
+    if tenant_raw is not None and not isinstance(tenant_raw, str):
+        raise ValueError("tenantId must be a string or null.")
+    return _normalize_relay_room_key(tenant_raw, room.get("roomId", ""))
+
+
+def _validate_control_state(control: Any) -> dict[str, Any]:
+    if not isinstance(control, dict):
+        raise ValueError("nextControl must be an object.")
+    send_filter = control.get("sendFilter")
+    if not isinstance(send_filter, dict) or send_filter.get("mode") not in ("ALL", "NONE", "TYPES"):
+        raise ValueError("nextControl.sendFilter is invalid.")
+    holder_id = _require_optional_str(control.get("holderId"), "nextControl.holderId")
+    normalized_filter: dict[str, Any] = {"mode": send_filter["mode"]}
+    for list_key in ("types", "targetIds"):
+        if list_key in send_filter and send_filter[list_key] is not None:
+            raw_list = send_filter[list_key]
+            if not isinstance(raw_list, list) or not all(isinstance(x, str) for x in raw_list):
+                raise ValueError(f"nextControl.sendFilter.{list_key} must be an array of strings.")
+            normalized_filter[list_key] = list(raw_list)
+    return {"sendFilter": normalized_filter, "holderId": holder_id}
+
+
+def _persisted_room_state(state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "controlSeq": state["controlSeq"],
+        "control": state["control"],
+        "leaseExpiresAt": state["leaseExpiresAt"],
+        "eventSeq": state["eventSeq"],
+    }
+
+
+def _room_key_dict(room_key: str, state: dict[str, Any]) -> dict[str, Any]:
+    room_id = state.get("roomId")
+    tenant_id = state.get("tenantId")
+    if not isinstance(room_id, str) or not room_id:
+        raw_tenant, raw_room = room_key.split("\x00", 1)
+        tenant_id = raw_tenant or None
+        room_id = raw_room
+    result: dict[str, Any] = {"roomId": room_id}
+    if isinstance(tenant_id, str) and tenant_id:
+        result["tenantId"] = tenant_id
+    return result
 
 
 class SQLiteStateStore:
@@ -427,3 +534,263 @@ class SQLiteStateStore:
                     (bounded,),
                 ).fetchall()
         return [_normalize_job(row) for row in rows]
+
+    def relay_create_room(self, tenant_id: str | None, room_id: str) -> None:
+        """@csu/relay の Room を作成する（既存時は何もしない）。"""
+        clean_tenant, clean_room, room_key = _normalize_relay_room_key(tenant_id, room_id)
+        now_iso = _utc_now_iso()
+        initial_state = {
+            "tenantId": clean_tenant,
+            "roomId": clean_room,
+            "controlSeq": 0,
+            "control": {"sendFilter": {"mode": "NONE"}, "holderId": None},
+            "leaseExpiresAt": None,
+            "eventSeq": 0,
+        }
+        state_json = json.dumps(initial_state, ensure_ascii=False, separators=(",", ":"))
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "INSERT OR IGNORE INTO relay_rooms (room_key, state_json, updated_at) VALUES (?, ?, ?)",
+                    (room_key, state_json, now_iso),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def relay_get_room(self, tenant_id: str | None, room_id: str) -> dict[str, Any] | None:
+        """@csu/relay の Room 状態スナップショットを返す。未作成時は None。"""
+        _, _, room_key = _normalize_relay_room_key(tenant_id, room_id)
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT state_json FROM relay_rooms WHERE room_key = ?", (room_key,)).fetchone()
+        if row is None:
+            return None
+        return _persisted_room_state(json.loads(row["state_json"]))
+
+    def relay_get_control_response(
+        self,
+        tenant_id: str | None,
+        room_id: str,
+        request_id: str,
+        now: int,
+    ) -> int | None:
+        """冪等リクエスト ID に対応する確定済み controlSeq を返す（期限切れは削除）。"""
+        _, _, room_key = _normalize_relay_room_key(tenant_id, room_id)
+        clean_request_id = _require_non_empty_str(request_id, "requestId")
+        now_ms = _require_int(now, "now")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                room_exists = conn.execute("SELECT 1 FROM relay_rooms WHERE room_key = ?", (room_key,)).fetchone()
+                if room_exists is None:
+                    conn.execute("COMMIT")
+                    return None
+                conn.execute(
+                    "DELETE FROM relay_control_responses WHERE room_key = ? AND expires_at <= ?",
+                    (room_key, now_ms),
+                )
+                row = conn.execute(
+                    "SELECT control_seq FROM relay_control_responses WHERE room_key = ? AND request_id = ?",
+                    (room_key, clean_request_id),
+                ).fetchone()
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return int(row["control_seq"]) if row is not None else None
+
+    def relay_commit_control(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """CAS 検査（controlSeq / holderId / leaseExpiresAt）付きで制御状態と冪等応答を原子的に確定する。"""
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be an object.")
+        _, _, room_key = _extract_room_key(payload.get("room"))
+        expected_control_seq = _require_int(payload.get("expectedControlSeq"), "expectedControlSeq", min_value=0)
+        expected_holder_id = _require_optional_str(payload.get("expectedHolderId"), "expectedHolderId")
+        expected_lease_expires_at = _require_optional_int(
+            payload.get("expectedLeaseExpiresAt"), "expectedLeaseExpiresAt"
+        )
+        next_control_seq = _require_int(payload.get("nextControlSeq"), "nextControlSeq", min_value=0)
+        next_control = _validate_control_state(payload.get("nextControl"))
+        next_lease_expires_at = _require_optional_int(payload.get("nextLeaseExpiresAt"), "nextLeaseExpiresAt")
+        now_ms = _require_int(payload.get("now"), "now")
+
+        idempotency = payload.get("idempotency")
+        idem_req_id: str | None = None
+        idem_expires_at: int | None = None
+        if idempotency is not None:
+            if not isinstance(idempotency, dict):
+                raise ValueError("idempotency must be an object.")
+            idem_req_id = _require_non_empty_str(idempotency.get("requestId"), "idempotency.requestId")
+            idem_expires_at = _require_int(idempotency.get("expiresAt"), "idempotency.expiresAt")
+
+        now_iso = _utc_now_iso()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT state_json FROM relay_rooms WHERE room_key = ?", (room_key,)).fetchone()
+                if row is None:
+                    conn.execute("ROLLBACK")
+                    return {"ok": False, "reason": "ROOM_NOT_FOUND"}
+
+                state = json.loads(row["state_json"])
+                if (
+                    state.get("controlSeq") != expected_control_seq
+                    or state.get("control", {}).get("holderId") != expected_holder_id
+                    or state.get("leaseExpiresAt") != expected_lease_expires_at
+                ):
+                    conn.execute("ROLLBACK")
+                    return {"ok": False, "reason": "CONFLICT"}
+
+                state["controlSeq"] = next_control_seq
+                state["control"] = next_control
+                state["leaseExpiresAt"] = next_lease_expires_at
+                conn.execute(
+                    "UPDATE relay_rooms SET state_json = ?, updated_at = ? WHERE room_key = ?",
+                    (json.dumps(state, ensure_ascii=False, separators=(",", ":")), now_iso, room_key),
+                )
+                conn.execute(
+                    "DELETE FROM relay_control_responses WHERE room_key = ? AND expires_at <= ?",
+                    (room_key, now_ms),
+                )
+                if idem_req_id is not None and idem_expires_at is not None:
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO relay_control_responses
+                            (room_key, request_id, control_seq, expires_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (room_key, idem_req_id, next_control_seq, idem_expires_at),
+                    )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return {"ok": True}
+
+    def relay_append_events(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """controlSeq 検証と (targetId, eventId) 重複排除を単一トランザクションで原子的に実行する。"""
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be an object.")
+        _, _, room_key = _extract_room_key(payload.get("room"))
+        expected_control_seq = _require_int(payload.get("expectedControlSeq"), "expectedControlSeq", min_value=0)
+        target_id = _require_non_empty_str(payload.get("targetId"), "targetId")
+        raw_events = payload.get("events")
+        if not isinstance(raw_events, list):
+            raise ValueError("events must be an array.")
+
+        normalized_events: list[tuple[str, dict[str, Any]]] = []
+        for item in raw_events:
+            if not isinstance(item, dict) or not isinstance(item.get("payload"), dict):
+                raise ValueError("each event needs eventId and payload object.")
+            event_id = _require_non_empty_str(item.get("eventId"), "eventId")
+            normalized_events.append((event_id, item["payload"]))
+
+        now_iso = _utc_now_iso()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT state_json FROM relay_rooms WHERE room_key = ?", (room_key,)).fetchone()
+                if row is None:
+                    conn.execute("ROLLBACK")
+                    return {"ok": False, "reason": "ROOM_NOT_FOUND"}
+
+                state = json.loads(row["state_json"])
+                current_seq = int(state["controlSeq"])
+                if expected_control_seq > current_seq:
+                    conn.execute("ROLLBACK")
+                    return {"ok": False, "reason": "INVALID_CONTROL_SEQ"}
+                if expected_control_seq < current_seq:
+                    conn.execute("ROLLBACK")
+                    return {
+                        "ok": False,
+                        "reason": "STALE_CONTROL_SEQ",
+                        "currentControlSeq": current_seq,
+                    }
+
+                accepted: list[dict[str, Any]] = []
+                appended = False
+                for event_id, event_payload in normalized_events:
+                    known = conn.execute(
+                        """
+                        SELECT event_seq FROM relay_event_dedup
+                        WHERE room_key = ? AND target_id = ? AND event_id = ?
+                        """,
+                        (room_key, target_id, event_id),
+                    ).fetchone()
+                    if known is not None:
+                        accepted.append({"eventId": event_id, "eventSeq": int(known["event_seq"])})
+                        continue
+
+                    state["eventSeq"] = int(state["eventSeq"]) + 1
+                    next_event_seq = state["eventSeq"]
+                    conn.execute(
+                        """
+                        INSERT INTO relay_event_dedup (room_key, target_id, event_id, event_seq)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (room_key, target_id, event_id, next_event_seq),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO relay_events (room_key, seq, payload_json, created_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (
+                            room_key,
+                            next_event_seq,
+                            json.dumps(
+                                {"targetId": target_id, "eventId": event_id, "payload": event_payload},
+                                ensure_ascii=False,
+                            ),
+                            now_iso,
+                        ),
+                    )
+                    accepted.append({"eventId": event_id, "eventSeq": next_event_seq})
+                    appended = True
+
+                if appended:
+                    conn.execute(
+                        "UPDATE relay_rooms SET state_json = ?, updated_at = ? WHERE room_key = ?",
+                        (json.dumps(state, ensure_ascii=False, separators=(",", ":")), now_iso, room_key),
+                    )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+        return {
+            "ok": True,
+            "accepted": accepted,
+            "latestEventSeq": int(state["eventSeq"]),
+            "appended": appended,
+        }
+
+    def relay_list_expired_lease_rooms(self, now: int) -> list[dict[str, Any]]:
+        """指定時刻時点で lease 期限切れの RoomKey 一覧を返す。"""
+        now_ms = _require_int(now, "now")
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT room_key, state_json FROM relay_rooms").fetchall()
+        expired: list[dict[str, Any]] = []
+        for row in rows:
+            state = json.loads(row["state_json"])
+            holder_id = state.get("control", {}).get("holderId")
+            lease_expires_at = state.get("leaseExpiresAt")
+            if holder_id is not None and lease_expires_at is not None and now_ms >= int(lease_expires_at):
+                expired.append(_room_key_dict(row["room_key"], state))
+        return expired
+
+    def relay_next_lease_expiry(self) -> int | None:
+        """次に期限切れとなる lease 時刻（ミリ秒）を返す。"""
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT state_json FROM relay_rooms").fetchall()
+        next_expiry: int | None = None
+        for row in rows:
+            state = json.loads(row["state_json"])
+            at = state.get("leaseExpiresAt")
+            if at is not None:
+                at_int = int(at)
+                if next_expiry is None or at_int < next_expiry:
+                    next_expiry = at_int
+        return next_expiry

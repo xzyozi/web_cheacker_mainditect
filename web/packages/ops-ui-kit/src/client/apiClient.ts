@@ -69,6 +69,7 @@ export interface OpsApiClientOptions {
 export interface HealthResponse {
   status: string;
   auth_configured: boolean;
+  relay_enabled?: boolean;
 }
 
 export interface LoginResponse {

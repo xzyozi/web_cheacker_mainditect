@@ -10,7 +10,7 @@
   "scripts": {
     "typecheck": "npm run build --workspace=@ops-ui/kit && npm run typecheck --workspaces --if-present",
     "test": "vitest run",
-    "build": "npm run build --workspace=@ops-ui/kit && npm run build --workspace=@wcm/web-cheacker",
+    "build": "npm run build --workspace=@ops-ui/kit && npm run build --workspace=@wcm/web-cheacker && npm run build --workspace=@wcm/relay-server",
     "dev": "npm run dev --workspace=@wcm/web-cheacker"
   },
   "devDependencies": {

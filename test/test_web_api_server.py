@@ -4,6 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
 import yaml
@@ -338,3 +339,183 @@ async def test_static_ui_serving_and_api_404_isolation(tmp_path):
 
         # 既存 API ルートの誤メソッドは 405
         assert (await client.post("/api/profiles", headers=headers)).status == 405
+
+
+@pytest.mark.asyncio
+async def test_relay_store_endpoints_require_auth_and_persist_state(tmp_path):
+    base = _setup_workspace(tmp_path)
+    auth = AuthConfig(static_token="tok-relay-store")
+    headers = {"Authorization": "Bearer tok-relay-store"}
+    app = create_app(base_dir=base, auth_config=auth)
+
+    async with TestClient(TestServer(app)) as client:
+        health = await (await client.get("/api/health")).json()
+        assert health["relay_enabled"] is False
+
+        assert (await client.post("/api/relay-store/rooms/create", json={"roomId": "r1"})).status == 401
+        assert (await client.post("/api/relay-store/leases/next-expiry")).status == 401
+
+        create_res = await client.post("/api/relay-store/rooms/create", headers=headers, json={"roomId": "r1"})
+        assert create_res.status == 200
+        assert await create_res.json() == {"ok": True}
+
+        get_res = await client.post("/api/relay-store/rooms/get", headers=headers, json={"roomId": "r1"})
+        assert get_res.status == 200
+        assert (await get_res.json())["room"]["controlSeq"] == 0
+
+        commit_res = await client.post(
+            "/api/relay-store/control/commit",
+            headers=headers,
+            json={
+                "room": {"roomId": "r1"},
+                "expectedControlSeq": 0,
+                "expectedHolderId": None,
+                "expectedLeaseExpiresAt": None,
+                "nextControlSeq": 1,
+                "nextControl": {"sendFilter": {"mode": "ALL"}, "holderId": "op-1"},
+                "nextLeaseExpiresAt": 5000,
+                "idempotency": {"requestId": "req-1", "expiresAt": 9000},
+                "now": 1000,
+            },
+        )
+        assert commit_res.status == 200
+        assert await commit_res.json() == {"ok": True}
+
+        idem_res = await client.post(
+            "/api/relay-store/control-responses/get",
+            headers=headers,
+            json={"room": {"roomId": "r1"}, "requestId": "req-1", "now": 2000},
+        )
+        assert await idem_res.json() == {"controlSeq": 1}
+
+        events_res = await client.post(
+            "/api/relay-store/events/append",
+            headers=headers,
+            json={
+                "room": {"roomId": "r1"},
+                "expectedControlSeq": 1,
+                "targetId": "web-console",
+                "events": [{"eventId": "ev-1", "payload": {"type": "PING"}}],
+            },
+        )
+        assert await events_res.json() == {
+            "ok": True,
+            "accepted": [{"eventId": "ev-1", "eventSeq": 1}],
+            "latestEventSeq": 1,
+            "appended": True,
+        }
+
+        next_exp = await client.post("/api/relay-store/leases/next-expiry", headers=headers)
+        assert await next_exp.json() == {"nextExpiry": 5000}
+
+        expired = await client.post("/api/relay-store/leases/expired", headers=headers, json={"now": 5000})
+        assert await expired.json() == {"rooms": [{"roomId": "r1"}]}
+
+        bad_res = await client.post("/api/relay-store/rooms/create", headers=headers, json={"roomId": ""})
+        assert bad_res.status == 400
+
+
+@pytest.mark.asyncio
+async def test_relay_reverse_proxy_auth_forwarding_and_unbuffered_sse(tmp_path):
+    base = _setup_workspace(tmp_path)
+    received_requests: list[dict[str, object]] = []
+    send_second_event = asyncio.Event()
+
+    async def upstream_control(request: web.Request) -> web.Response:
+        received_requests.append(
+            {
+                "method": request.method,
+                "path": request.path,
+                "query": dict(request.query),
+                "auth": request.headers.get("Authorization"),
+                "request_id": request.headers.get("X-Request-Id"),
+                "body": await request.text(),
+            }
+        )
+        return web.json_response(
+            {"controlSeq": 2, "control": {"sendFilter": {"mode": "ALL"}, "holderId": None}},
+            headers={"X-Request-Id": request.headers.get("X-Request-Id", "")},
+        )
+
+    async def upstream_notifications(request: web.Request) -> web.StreamResponse:
+        received_requests.append(
+            {
+                "method": request.method,
+                "path": request.path,
+                "query": dict(request.query),
+                "accept": request.headers.get("Accept"),
+            }
+        )
+        resp = web.StreamResponse(
+            status=200,
+            headers={"Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache"},
+        )
+        await resp.prepare(request)
+        await resp.write(b": connected\n\n")
+        await send_second_event.wait()
+        await resp.write(b'data: {"schemaVersion":"1","type":"CONTROL_UPDATED","controlSeq":3}\n\n')
+        await resp.write_eof()
+        return resp
+
+    upstream_app = web.Application()
+    upstream_app.router.add_route("*", "/rooms/{room_id}/control", upstream_control)
+    upstream_app.router.add_get("/rooms/{room_id}/notifications", upstream_notifications)
+
+    auth = AuthConfig(static_token="tok-proxy")
+    headers = {"Authorization": "Bearer tok-proxy"}
+
+    async with TestServer(upstream_app) as upstream_server:
+        upstream_url = f"http://127.0.0.1:{upstream_server.port}"
+        app = create_app(base_dir=base, auth_config=auth, relay_upstream_url=upstream_url)
+        async with TestClient(TestServer(app)) as client:
+            health = await (await client.get("/api/health")).json()
+            assert health["relay_enabled"] is True
+
+            # 認証なしは 401
+            assert (await client.get("/relay/rooms/prof-1/control?targetId=t1")).status == 401
+            assert (await client.get("/relay/rooms/prof-1/notifications?targetId=t1")).status == 401
+            # ?token= は SSE notifications 以外では不可
+            assert (await client.get("/relay/rooms/prof-1/control?targetId=t1&token=tok-proxy")).status == 401
+
+            # HTTP リクエストの中継
+            ctrl_res = await client.get(
+                "/relay/rooms/prof-1/control?targetId=web-console",
+                headers={**headers, "X-Schema-Version": "1", "X-Request-Id": "req-ctrl-1"},
+            )
+            assert ctrl_res.status == 200
+            assert (await ctrl_res.json())["controlSeq"] == 2
+            assert ctrl_res.headers.get("X-Request-Id") == "req-ctrl-1"
+
+            # POST も中継される
+            post_res = await client.post(
+                "/relay/rooms/prof-1/control",
+                headers={**headers, "X-Request-Id": "req-ctrl-2"},
+                json={"operatorId": "op1", "targetId": "web-console", "sendFilter": {"mode": "NONE"}},
+            )
+            assert post_res.status == 200
+
+            # ?token= 付き SSE がバッファリングされず即座に最初のチャンクを返す
+            sse_res = await client.get(
+                "/relay/rooms/prof-1/notifications?targetId=web-console&schemaVersion=1&requestId=sse-1&token=tok-proxy",
+                headers={"Accept": "text/event-stream"},
+            )
+            assert sse_res.status == 200
+            assert "text/event-stream" in sse_res.headers.get("Content-Type", "")
+
+            first_chunk = await asyncio.wait_for(sse_res.content.readany(), timeout=2.0)
+            assert b": connected\n\n" in first_chunk
+
+            send_second_event.set()
+            second_chunk = await asyncio.wait_for(sse_res.content.readany(), timeout=2.0)
+            assert b'"CONTROL_UPDATED"' in second_chunk
+            await sse_res.release()
+
+    assert received_requests[0]["auth"] == "Bearer tok-proxy"
+    assert received_requests[0]["query"] == {"targetId": "web-console"}
+    assert received_requests[1]["method"] == "POST"
+    assert received_requests[2]["query"] == {
+        "targetId": "web-console",
+        "schemaVersion": "1",
+        "requestId": "sse-1",
+        "token": "tok-proxy",
+    }
