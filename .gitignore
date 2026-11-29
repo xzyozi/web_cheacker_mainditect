@@ -25,3 +25,4 @@ venv
 web/node_modules/
 web/dist/
 web/packages/*/dist/
+web/apps/*/dist/

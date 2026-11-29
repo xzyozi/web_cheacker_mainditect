@@ -37,7 +37,32 @@ export interface WebCheackerConsoleProps {
   relayUrl?: string;
 }
 
-export function WebCheackerConsole({ client, relayUrl }: WebCheackerConsoleProps) {
+export function resolveRelayUrl(
+  explicitRelayUrl: string | undefined,
+  relayEnabled: boolean,
+  client: OpsApiClient,
+): string | undefined {
+  if (explicitRelayUrl) {
+    return explicitRelayUrl;
+  }
+  return relayEnabled ? client.buildUrl("/relay") : undefined;
+}
+
+interface AuthenticatedConsoleProps {
+  client: OpsApiClient;
+  relayUrl?: string;
+  relayEnabled: boolean;
+  authEnabled: boolean;
+  logout: () => void;
+}
+
+function AuthenticatedConsole({
+  client,
+  relayUrl,
+  relayEnabled,
+  authEnabled,
+  logout,
+}: AuthenticatedConsoleProps) {
   const api = useMemo(() => new WebCheackerApi(client), [client]);
   const [activeNav, setActiveNav] = useState("urls");
   const [profiles, setProfiles] = useState<string[]>([]);
@@ -63,9 +88,10 @@ export function WebCheackerConsole({ client, relayUrl }: WebCheackerConsoleProps
   const [lightbox, setLightbox] = useState<{ src: string; caption: string } | null>(null);
 
   const getToken = useCallback(() => client.tokenStore.getToken(), [client]);
+  const effectiveRelayUrl = resolveRelayUrl(relayUrl, relayEnabled, client);
   const initialSyncState = useMemo(() => ({ lastProfile: selectedProfile || "default" }), [selectedProfile]);
   const syncHandle = useControlSync({
-    relayUrl,
+    relayUrl: effectiveRelayUrl,
     roomId: selectedProfile ? `profile-${selectedProfile}` : "default",
     targetId: "web-console",
     initialState: initialSyncState,
@@ -233,130 +259,142 @@ export function WebCheackerConsole({ client, relayUrl }: WebCheackerConsoleProps
   ];
 
   return (
-    <AuthGate client={client} title="Web更新チェッカー" subtitle="プロファイル設定・監視実行コンソール">
-      {({ authEnabled, logout }) => (
-        <AppShell
-          title="Web更新チェッカー"
-          subtitle="Remote Ops Console"
-          navItems={NAV_ITEMS}
-          activeNavId={activeNav}
-          onSelectNav={setActiveNav}
-          onLogout={authEnabled ? logout : undefined}
-          headerExtra={
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <select
-                className="ops-select"
-                style={{ width: "auto", minWidth: 130 }}
-                value={selectedProfile}
-                onChange={(e) => setSelectedProfile(e.target.value)}
-                aria-label="プロファイル選択"
-              >
-                {profiles.length === 0 ? (
-                  <option value="">プロファイルなし</option>
-                ) : (
-                  profiles.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))
-                )}
-              </select>
-              <SyncStatusPill state={syncHandle.syncState} error={syncHandle.error} />
-            </div>
-          }
-        >
-          {activeNav === "urls" && (
-            <div>
-              <form className="ops-card" onSubmit={handleAddUrl} style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                <input
-                  type="url"
-                  className="ops-input"
-                  style={{ flex: 1, minWidth: 240 }}
-                  value={newUrl}
-                  onChange={(e) => setNewUrl(e.target.value)}
-                  placeholder="https://example.com/news"
-                  aria-label="追加する監視URL"
-                />
-                <button type="submit" className="ops-btn ops-btn-primary" disabled={addingUrl || !selectedProfile}>
-                  {addingUrl ? "追加中..." : "URL を追加"}
-                </button>
-              </form>
-              {urlError && <div className="ops-alert ops-alert-error">{urlError}</div>}
-              <DataListView
-                items={urls}
-                columns={urlColumns}
-                getKey={(item) => item.url}
-                getSearchText={(item) => `${item.url} ${item.web_page_type} ${item.css_selector_list.join(" ")}`}
-                searchPlaceholder="URL やページ種別で検索..."
-                emptyMessage="監視対象 URL が登録されていません"
-              />
-            </div>
-          )}
-
-          {activeNav === "scans" && (
-            <JobRunnerPanel
-              title={`スキャン実行（${selectedProfile || "-"}）`}
-              triggerLabel="スキャンを実行"
-              jobs={jobs}
-              loading={loadingJobs}
-              onTrigger={() => api.startScan(selectedProfile)}
-              onRefresh={handleRefreshScans}
+    <AppShell
+      title="Web更新チェッカー"
+      subtitle="Remote Ops Console"
+      navItems={NAV_ITEMS}
+      activeNavId={activeNav}
+      onSelectNav={setActiveNav}
+      onLogout={authEnabled ? logout : undefined}
+      headerExtra={
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <select
+            className="ops-select"
+            style={{ width: "auto", minWidth: 130 }}
+            value={selectedProfile}
+            onChange={(e) => setSelectedProfile(e.target.value)}
+            aria-label="プロファイル選択"
+          >
+            {profiles.length === 0 ? (
+              <option value="">プロファイルなし</option>
+            ) : (
+              profiles.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))
+            )}
+          </select>
+          <SyncStatusPill state={syncHandle.syncState} error={syncHandle.error} />
+        </div>
+      }
+    >
+      {activeNav === "urls" && (
+        <div>
+          <form className="ops-card" onSubmit={handleAddUrl} style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <input
+              type="url"
+              className="ops-input"
+              style={{ flex: 1, minWidth: 240 }}
+              value={newUrl}
+              onChange={(e) => setNewUrl(e.target.value)}
+              placeholder="https://example.com/news"
+              aria-label="追加する監視URL"
             />
-          )}
-
-          {activeNav === "config" && configState && (
-            <SchemaConfigEditor
-              schema={WEB_CHEACKER_CONFIG_SCHEMA}
-              value={configState.config}
-              sourceLabel={configState.source}
-              saving={savingConfig}
-              onSave={async (nextCfg) => {
-                setSavingConfig(true);
-                try {
-                  const saved = await api.saveConfig(selectedProfile, nextCfg);
-                  setConfigState(saved);
-                } finally {
-                  setSavingConfig(false);
-                }
-              }}
-            />
-          )}
-
-          {activeNav === "logs" && (
-            <LogTailViewer
-              logs={logs}
-              selectedLog={selectedLog}
-              lines={logLines}
-              totalLines={logTotalLines}
-              tailCount={tailCount}
-              loading={loadingLogs}
-              onSelectLog={(name) => {
-                setSelectedLog(name);
-                void api.getLogTail(name, tailCount).then((detail) => {
-                  setLogLines(detail.lines);
-                  setLogTotalLines(detail.total_lines);
-                });
-              }}
-              onChangeTailCount={(nextTail) => {
-                setTailCount(nextTail);
-                if (selectedLog) {
-                  void api.getLogTail(selectedLog, nextTail).then((detail) => {
-                    setLogLines(detail.lines);
-                    setLogTotalLines(detail.total_lines);
-                  });
-                }
-              }}
-              onRefresh={loadLogs}
-            />
-          )}
-
-          <ImageLightboxModal
-            client={client}
-            srcPath={lightbox?.src ?? null}
-            caption={lightbox?.caption}
-            onClose={() => setLightbox(null)}
+            <button type="submit" className="ops-btn ops-btn-primary" disabled={addingUrl || !selectedProfile}>
+              {addingUrl ? "追加中..." : "URL を追加"}
+            </button>
+          </form>
+          {urlError && <div className="ops-alert ops-alert-error">{urlError}</div>}
+          <DataListView
+            items={urls}
+            columns={urlColumns}
+            getKey={(item) => item.url}
+            getSearchText={(item) => `${item.url} ${item.web_page_type} ${item.css_selector_list.join(" ")}`}
+            searchPlaceholder="URL やページ種別で検索..."
+            emptyMessage="監視対象 URL が登録されていません"
           />
-        </AppShell>
+        </div>
+      )}
+
+      {activeNav === "scans" && (
+        <JobRunnerPanel
+          title={`スキャン実行（${selectedProfile || "-"}）`}
+          triggerLabel="スキャンを実行"
+          jobs={jobs}
+          loading={loadingJobs}
+          onTrigger={() => api.startScan(selectedProfile)}
+          onRefresh={handleRefreshScans}
+        />
+      )}
+
+      {activeNav === "config" && configState && (
+        <SchemaConfigEditor
+          schema={WEB_CHEACKER_CONFIG_SCHEMA}
+          value={configState.config}
+          sourceLabel={configState.source}
+          saving={savingConfig}
+          onSave={async (nextCfg) => {
+            setSavingConfig(true);
+            try {
+              const saved = await api.saveConfig(selectedProfile, nextCfg);
+              setConfigState(saved);
+            } finally {
+              setSavingConfig(false);
+            }
+          }}
+        />
+      )}
+
+      {activeNav === "logs" && (
+        <LogTailViewer
+          logs={logs}
+          selectedLog={selectedLog}
+          lines={logLines}
+          totalLines={logTotalLines}
+          tailCount={tailCount}
+          loading={loadingLogs}
+          onSelectLog={(name) => {
+            setSelectedLog(name);
+            void api.getLogTail(name, tailCount).then((detail) => {
+              setLogLines(detail.lines);
+              setLogTotalLines(detail.total_lines);
+            });
+          }}
+          onChangeTailCount={(nextTail) => {
+            setTailCount(nextTail);
+            if (selectedLog) {
+              void api.getLogTail(selectedLog, nextTail).then((detail) => {
+                setLogLines(detail.lines);
+                setLogTotalLines(detail.total_lines);
+              });
+            }
+          }}
+          onRefresh={loadLogs}
+        />
+      )}
+
+      <ImageLightboxModal
+        client={client}
+        srcPath={lightbox?.src ?? null}
+        caption={lightbox?.caption}
+        onClose={() => setLightbox(null)}
+      />
+    </AppShell>
+  );
+}
+
+export function WebCheackerConsole({ client, relayUrl }: WebCheackerConsoleProps) {
+  return (
+    <AuthGate client={client} title="Web更新チェッカー" subtitle="プロファイル設定・監視実行コンソール">
+      {({ authEnabled, relayEnabled, logout }) => (
+        <AuthenticatedConsole
+          client={client}
+          relayUrl={relayUrl}
+          relayEnabled={relayEnabled}
+          authEnabled={authEnabled}
+          logout={logout}
+        />
       )}
     </AuthGate>
   );

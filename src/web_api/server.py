@@ -9,12 +9,14 @@ from datetime import datetime, timezone
 import ipaddress
 import logging
 import math
+import os
 from pathlib import Path
 import re
 import sys
 import time
 from typing import Any, Awaitable, Callable
 
+import aiohttp
 from aiohttp import web
 import yaml
 
@@ -25,6 +27,7 @@ from storage import (
     SQLiteStateStore,
     atomic_write_text,
 )
+from storage.sqlite_store import validate_http_url
 from web_api.auth import AuthConfig
 
 logger = logging.getLogger(__name__)
@@ -99,11 +102,47 @@ BASE_DIR_KEY: web.AppKey[Path] = web.AppKey("base_dir", Path)
 RUNNER_KEY: web.AppKey[Callable[[str], Awaitable[int]]] = web.AppKey("scan_runner")
 TASKS_KEY: web.AppKey[_BackgroundTasks] = web.AppKey("background_tasks", _BackgroundTasks)
 LOGIN_LIMITER_KEY: web.AppKey[_LoginRateLimiter] = web.AppKey("login_limiter", _LoginRateLimiter)
+RELAY_UPSTREAM_KEY: web.AppKey[str] = web.AppKey("relay_upstream_url", str)
+RELAY_CLIENT_SESSION_KEY: web.AppKey[aiohttp.ClientSession] = web.AppKey("relay_client_session", aiohttp.ClientSession)
 AUTH_SUBJECT_KEY: web.RequestKey[str] = web.RequestKey("auth_subject", str)
+
+_HOP_BY_HOP_REQUEST_HEADERS = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "host",
+        "content-length",
+        "accept-encoding",
+    }
+)
+_HOP_BY_HOP_RESPONSE_HEADERS = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "content-length",
+        "content-encoding",
+    }
+)
 
 
 def _is_api_path(path: str) -> bool:
     return path == "/api" or path.startswith("/api/")
+
+
+def _is_relay_path(path: str) -> bool:
+    return path == "/relay" or path.startswith("/relay/")
 
 
 def _validate_profile_name(profile: str) -> str | None:
@@ -154,7 +193,10 @@ def _extract_bearer_token(request: web.Request) -> str | None:
 
 @web.middleware
 async def _auth_middleware(request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
-    if (request.method, request.path) in _PUBLIC_ROUTES or not _is_api_path(request.path):
+    is_relay = _is_relay_path(request.path)
+    if (request.method, request.path) in _PUBLIC_ROUTES or (not _is_api_path(request.path) and not is_relay):
+        return await handler(request)
+    if is_relay and request.method == "OPTIONS":
         return await handler(request)
 
     auth = request.app[AUTH_KEY]
@@ -163,6 +205,10 @@ async def _auth_middleware(request: web.Request, handler: Callable[[web.Request]
         return await handler(request)
 
     token = _extract_bearer_token(request)
+    if token is None and is_relay and request.method == "GET" and request.path.endswith("/notifications"):
+        query_token = request.query.get("token", "").strip()
+        token = query_token or None
+
     subject = auth.verify_bearer_token(token or "")
     if subject is None:
         return web.json_response({"error": "unauthorized", "message": "Valid bearer token is required."}, status=401)
@@ -172,7 +218,13 @@ async def _auth_middleware(request: web.Request, handler: Callable[[web.Request]
 
 async def _handle_health(request: web.Request) -> web.Response:
     auth = request.app[AUTH_KEY]
-    return web.json_response({"status": "ok", "auth_configured": auth.is_configured})
+    return web.json_response(
+        {
+            "status": "ok",
+            "auth_configured": auth.is_configured,
+            "relay_enabled": RELAY_UPSTREAM_KEY in request.app,
+        }
+    )
 
 
 async def _handle_login(request: web.Request) -> web.Response:
@@ -516,8 +568,152 @@ async def _handle_get_scan(request: web.Request) -> web.Response:
     return web.json_response({"job": job})
 
 
+async def _parse_json_dict(request: web.Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except ValueError as e:
+        raise ValueError("Request body must be valid JSON.") from e
+    if not isinstance(body, dict):
+        raise ValueError("Request body must be a JSON object.")
+    return body
+
+
+async def _run_relay_store(
+    request: web.Request,
+    op: Callable[[SQLiteStateStore, dict[str, Any]], dict[str, Any]],
+) -> web.Response:
+    try:
+        body = await _parse_json_dict(request)
+        result = await asyncio.to_thread(op, request.app[STORE_KEY], body)
+    except ValueError as e:
+        return web.json_response({"error": "invalid_payload", "message": str(e)}, status=400)
+    return web.json_response(result)
+
+
+async def _handle_relay_create_room(request: web.Request) -> web.Response:
+    def _op(store: SQLiteStateStore, body: dict[str, Any]) -> dict[str, Any]:
+        store.relay_create_room(body.get("tenantId"), body.get("roomId", ""))
+        return {"ok": True}
+
+    return await _run_relay_store(request, _op)
+
+
+async def _handle_relay_get_room(request: web.Request) -> web.Response:
+    def _op(store: SQLiteStateStore, body: dict[str, Any]) -> dict[str, Any]:
+        return {"room": store.relay_get_room(body.get("tenantId"), body.get("roomId", ""))}
+
+    return await _run_relay_store(request, _op)
+
+
+async def _handle_relay_get_control_response(request: web.Request) -> web.Response:
+    def _op(store: SQLiteStateStore, body: dict[str, Any]) -> dict[str, Any]:
+        room = body.get("room")
+        if not isinstance(room, dict):
+            raise ValueError("room must be an object.")
+        seq = store.relay_get_control_response(
+            room.get("tenantId"),
+            room.get("roomId", ""),
+            body.get("requestId", ""),
+            body.get("now"),  # type: ignore[arg-type]
+        )
+        return {"controlSeq": seq}
+
+    return await _run_relay_store(request, _op)
+
+
+async def _handle_relay_commit_control(request: web.Request) -> web.Response:
+    return await _run_relay_store(request, lambda store, body: store.relay_commit_control(body))
+
+
+async def _handle_relay_append_events(request: web.Request) -> web.Response:
+    return await _run_relay_store(request, lambda store, body: store.relay_append_events(body))
+
+
+async def _handle_relay_expired_leases(request: web.Request) -> web.Response:
+    def _op(store: SQLiteStateStore, body: dict[str, Any]) -> dict[str, Any]:
+        return {"rooms": store.relay_list_expired_lease_rooms(body.get("now"))}  # type: ignore[arg-type]
+
+    return await _run_relay_store(request, _op)
+
+
+async def _handle_relay_next_lease_expiry(request: web.Request) -> web.Response:
+    next_expiry = await asyncio.to_thread(request.app[STORE_KEY].relay_next_lease_expiry)
+    return web.json_response({"nextExpiry": next_expiry})
+
+
+async def _handle_relay_proxy(request: web.Request) -> web.StreamResponse:
+    if RELAY_UPSTREAM_KEY not in request.app or RELAY_CLIENT_SESSION_KEY not in request.app:
+        return web.json_response({"error": "relay_disabled"}, status=404)
+    upstream_base = request.app[RELAY_UPSTREAM_KEY]
+    session = request.app[RELAY_CLIENT_SESSION_KEY]
+
+    raw_path = request.rel_url.raw_path
+    raw_suffix = raw_path[len("/relay") :] if raw_path.startswith("/relay") else ""
+    target_url = f"{upstream_base}{raw_suffix}"
+    if request.rel_url.raw_query_string:
+        target_url = f"{target_url}?{request.rel_url.raw_query_string}"
+
+    fwd_headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP_REQUEST_HEADERS}
+    body = await request.read()
+
+    try:
+        async with session.request(
+            request.method,
+            target_url,
+            headers=fwd_headers,
+            data=body if body else None,
+            allow_redirects=False,
+        ) as upstream_res:
+            resp_headers = {
+                k: v for k, v in upstream_res.headers.items() if k.lower() not in _HOP_BY_HOP_RESPONSE_HEADERS
+            }
+            content_type = upstream_res.headers.get("Content-Type", "").lower()
+            if "text/event-stream" in content_type:
+                stream_resp = web.StreamResponse(
+                    status=upstream_res.status,
+                    reason=upstream_res.reason,
+                    headers=resp_headers,
+                )
+                await stream_resp.prepare(request)
+                try:
+                    async for chunk in upstream_res.content.iter_any():
+                        if chunk:
+                            await stream_resp.write(chunk)
+                    await stream_resp.write_eof()
+                except ConnectionResetError:
+                    return stream_resp
+                return stream_resp
+
+            resp_body = await upstream_res.read()
+            return web.Response(
+                status=upstream_res.status,
+                reason=upstream_res.reason,
+                headers=resp_headers,
+                body=resp_body,
+            )
+    except aiohttp.ClientError as e:
+        logger.warning(f"Relay upstream proxy error: {type(e).__name__}")
+        return web.json_response(
+            {"error": "relay_unavailable", "message": "Relay upstream server is unavailable."},
+            status=502,
+        )
+
+
+async def _on_startup(app: web.Application) -> None:
+    if RELAY_UPSTREAM_KEY in app:
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=10.0, sock_read=None)
+        app[RELAY_CLIENT_SESSION_KEY] = aiohttp.ClientSession(timeout=timeout)
+
+
 async def _on_shutdown(app: web.Application) -> None:
     await app[TASKS_KEY].cancel_all()
+
+
+async def _on_cleanup(app: web.Application) -> None:
+    if RELAY_CLIENT_SESSION_KEY in app:
+        session = app[RELAY_CLIENT_SESSION_KEY]
+        if not session.closed:
+            await session.close()
 
 
 def _make_static_handler(static_root: Path) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
@@ -525,7 +721,7 @@ def _make_static_handler(static_root: Path) -> Callable[[web.Request], Awaitable
     index_file = resolved_root / "index.html"
 
     async def _handle_static(request: web.Request) -> web.StreamResponse:
-        if _is_api_path(request.path):
+        if _is_api_path(request.path) or _is_relay_path(request.path):
             return web.json_response({"error": "not_found"}, status=404)
         rel = request.path.lstrip("/")
         if rel:
@@ -552,6 +748,7 @@ def create_app(
     static_dir: str | Path | None = None,
     login_max_attempts: int = 5,
     login_fail_delay: float = 0.5,
+    relay_upstream_url: str | None = None,
 ) -> web.Application:
     """Web API アプリケーションを構築する。認証未設定かつ allow_insecure_local=False の場合は失敗する。"""
     resolved_base = Path(base_dir).resolve()
@@ -560,6 +757,13 @@ def create_app(
         raise ValueError(
             "Authentication must be configured (WCM_AUTH_TOKEN, WCM_AUTH_PASSWORD, or WCM_AUTH_PASSWORD_HASH)."
         )
+
+    raw_relay_upstream = (
+        relay_upstream_url if relay_upstream_url is not None else os.environ.get("WCM_RELAY_UPSTREAM_URL")
+    )
+    resolved_relay_upstream: str | None = None
+    if raw_relay_upstream is not None and raw_relay_upstream.strip():
+        resolved_relay_upstream = validate_http_url(raw_relay_upstream).rstrip("/")
 
     resolved_db = Path(db_path) if db_path is not None else resolved_base / "data" / "web_cheacker.db"
     store = SQLiteStateStore(resolved_db)
@@ -580,7 +784,12 @@ def create_app(
         max_attempts=login_max_attempts,
         fail_delay_seconds=login_fail_delay,
     )
+    if resolved_relay_upstream is not None:
+        app[RELAY_UPSTREAM_KEY] = resolved_relay_upstream
+
+    app.on_startup.append(_on_startup)
     app.on_shutdown.append(_on_shutdown)
+    app.on_cleanup.append(_on_cleanup)
 
     app.add_routes(
         [
@@ -599,8 +808,19 @@ def create_app(
             web.get("/api/scans/{job_id}", _handle_get_scan),
             web.get("/api/logs", _handle_list_logs),
             web.get("/api/logs/{filename}", _handle_get_log),
+            web.post("/api/relay-store/rooms/create", _handle_relay_create_room),
+            web.post("/api/relay-store/rooms/get", _handle_relay_get_room),
+            web.post("/api/relay-store/control-responses/get", _handle_relay_get_control_response),
+            web.post("/api/relay-store/control/commit", _handle_relay_commit_control),
+            web.post("/api/relay-store/events/append", _handle_relay_append_events),
+            web.post("/api/relay-store/leases/expired", _handle_relay_expired_leases),
+            web.post("/api/relay-store/leases/next-expiry", _handle_relay_next_lease_expiry),
         ]
     )
+
+    if resolved_relay_upstream is not None:
+        app.router.add_route("*", "/relay", _handle_relay_proxy)
+        app.router.add_route("*", "/relay/{tail:.*}", _handle_relay_proxy)
 
     resolved_static = (Path(static_dir) if static_dir is not None else resolved_base / "web" / "dist").resolve()
     if resolved_static.is_dir() and (resolved_static / "index.html").is_file():
@@ -633,12 +853,21 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Allow running without auth ONLY when bound to loopback host",
     )
+    parser.add_argument(
+        "--relay-upstream-url",
+        default=None,
+        help="Upstream @wcm/relay-server base URL (default: WCM_RELAY_UPSTREAM_URL)",
+    )
     args = parser.parse_args(argv)
 
     if args.allow_insecure_local and not _is_loopback_host(args.host):
         parser.error("--allow-insecure-local requires a loopback --host (127.0.0.1, ::1, or localhost).")
 
-    app = create_app(base_dir=args.base_dir, allow_insecure_local=args.allow_insecure_local)
+    app = create_app(
+        base_dir=args.base_dir,
+        allow_insecure_local=args.allow_insecure_local,
+        relay_upstream_url=args.relay_upstream_url,
+    )
     web.run_app(app, host=args.host, port=args.port)
 
 
