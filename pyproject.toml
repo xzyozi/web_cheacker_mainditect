@@ -90,6 +90,7 @@ exclude = [
     "build",
     "dist",
     "libs",
+    "web",
     "venv",
     ".venv",
     "mutants",
@@ -120,6 +121,7 @@ ignore_missing_imports = true
 exclude = [
     "build/",
     "libs/",
+    "web/",
     "venv/",
     "\\.venv/",
     "mutants/",

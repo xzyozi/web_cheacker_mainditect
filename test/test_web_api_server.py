@@ -211,3 +211,31 @@ async def test_scan_trigger_prevents_concurrent_runs_and_syncs_results(tmp_path)
 
         urls_res = await client.get("/api/profiles/jav/urls", headers=headers)
         assert (await urls_res.json())["urls"][0]["result_vl"] == "after-scan"
+
+
+@pytest.mark.asyncio
+async def test_static_ui_serving_and_api_404_isolation(tmp_path):
+    base = _setup_workspace(tmp_path)
+    dist_dir = base / "web" / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>Web UI</body></html>", encoding="utf-8")
+    (dist_dir / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+
+    auth = AuthConfig(static_token="tok-static")
+    headers = {"Authorization": "Bearer tok-static"}
+    app = create_app(base_dir=base, auth_config=auth)
+
+    async with TestClient(TestServer(app)) as client:
+        root_res = await client.get("/")
+        assert root_res.status == 200
+        assert "Web UI" in await root_res.text()
+
+        asset_res = await client.get("/assets/app.js")
+        assert asset_res.status == 200
+        assert "console.log('ok')" in await asset_res.text()
+
+        # 未知の /api/ ルートには認証付きで 404 JSON を返し、index.html を返さない
+        assert (await client.get("/api/does-not-exist")).status == 401
+        api_missing = await client.get("/api/does-not-exist", headers=headers)
+        assert api_missing.status == 404
+        assert (await api_missing.json())["error"] == "not_found"

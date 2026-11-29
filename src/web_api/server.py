@@ -406,12 +406,30 @@ async def _on_shutdown(app: web.Application) -> None:
     await app[TASKS_KEY].cancel_all()
 
 
+def _make_static_handler(static_root: Path) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+    resolved_root = static_root.resolve()
+    index_file = resolved_root / "index.html"
+
+    async def _handle_static(request: web.Request) -> web.StreamResponse:
+        if request.path.startswith("/api/"):
+            return web.json_response({"error": "not_found"}, status=404)
+        rel = request.path.lstrip("/")
+        if rel:
+            candidate = (resolved_root / rel).resolve()
+            if candidate.is_relative_to(resolved_root) and candidate.is_file():
+                return web.FileResponse(candidate)
+        return web.FileResponse(index_file)
+
+    return _handle_static
+
+
 def create_app(
     base_dir: str | Path = ".",
     db_path: str | Path | None = None,
     auth_config: AuthConfig | None = None,
     allow_insecure_local: bool = False,
     scan_runner: Callable[[str], Awaitable[int]] | None = None,
+    static_dir: str | Path | None = None,
 ) -> web.Application:
     """Web API アプリケーションを構築する。認証未設定かつ allow_insecure_local=False の場合は失敗する。"""
     resolved_base = Path(base_dir).resolve()
@@ -454,6 +472,12 @@ def create_app(
             web.get("/api/logs/{filename}", _handle_get_log),
         ]
     )
+
+    resolved_static = (Path(static_dir) if static_dir is not None else resolved_base / "web" / "dist").resolve()
+    if resolved_static.is_dir() and (resolved_static / "index.html").is_file():
+        static_handler = _make_static_handler(resolved_static)
+        app.router.add_get("/{tail:.*}", static_handler)
+
     return app
 
 
