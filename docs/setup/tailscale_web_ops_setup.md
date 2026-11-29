@@ -215,14 +215,15 @@ tailscale serve --https=443 off
 
 * リポジトリの `.gitignore` に含まれるディレクトリ（例: `data/` やホームディレクトリの `~/.config/<app-name>/server.env`）へ保存します。
 * **重要**: パスワードは生文字ではなく、アプリ側のハッシュ生成関数等で生成した PBKDF2 ハッシュ文字列を設定してください。トークン秘密鍵も固定値にしておくとサーバー再起動後も再ログイン不要になります。
+* **シングルクォート必須の注意**: `pbkdf2_sha256$200000$...` には `$` が含まれます。`launchd` 等から `set -a; source server.env` のようにシェル経由で読み込む場合、値をクォートしていないと `$200000` や `$salt` がシェル変数として展開されてハッシュが破損しログインできなくなります。値は必ず **シングルクォート `'...'`** で囲んでください。
 
 ```sh
 # テンプレート例（パーミッションを本人のみに限定推奨）
 cat <<'EOF' > ~/.config/<app-name>/server.env
-<PREFIX>_AUTH_PASSWORD_HASH=pbkdf2_sha256$200000$<salt>$<hash>
-<PREFIX>_AUTH_TOKEN=<long-random-static-token>
-<PREFIX>_TOKEN_SECRET=<64-hex-secret-key>
-<PREFIX>_BASE_PATH=/<app-id>
+<PREFIX>_AUTH_PASSWORD_HASH='pbkdf2_sha256$200000$<salt>$<hash>'
+<PREFIX>_AUTH_TOKEN='<long-random-static-token>'
+<PREFIX>_TOKEN_SECRET='<64-hex-secret-key>'
+<PREFIX>_BASE_PATH='/<app-id>'
 EOF
 chmod 600 ~/.config/<app-name>/server.env
 ```
@@ -232,6 +233,9 @@ chmod 600 ~/.config/<app-name>/server.env
 #### macOS（`launchd` ユーザーエージェント例）
 
 `~/Library/LaunchAgents/local.<app-name>.plist` に起動コマンド（環境ファイル読み込み＋サーバー起動）を定義しておくと、ログイン時にバックグラウンドで自動起動し、異常終了時も自動再起動されます。
+
+> [!IMPORTANT]
+> `launchd` 起動コマンド内で `set -a; source ~/.config/<app-name>/server.env` を実行するため、6.1 の通り `server.env` 内の値（特に `$` を含む PBKDF2 ハッシュ）を **必ずシングルクォート `'...'` で囲んで** ください（`systemd` の `EnvironmentFile=` と異なり、`source` は `$` をシェル変数として展開します）。
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -262,7 +266,7 @@ chmod 600 ~/.config/<app-name>/server.env
 
 #### Linux（`systemd --user` 例）
 
-`~/.config/systemd/user/<app-name>.service` に `EnvironmentFile=%h/.config/<app-name>/server.env` と `ExecStart=` を記載し、`systemctl --user enable --now <app-name>` で常駐化できます。
+`~/.config/systemd/user/<app-name>.service` に `EnvironmentFile=%h/.config/<app-name>/server.env` と `ExecStart=` を記載し、`systemctl --user enable --now <app-name>` で常駐化できます（`systemd` の `EnvironmentFile=` は `$` 変数展開を行わないため、シングルクォート有無を問わずそのまま安全に読み込めます）。
 
 ---
 
@@ -275,6 +279,7 @@ chmod 600 ~/.config/<app-name>/server.env
 | サブパス `/<app-id>/` で開くと JS/CSS や `/api/` が 404 | ブラウザ末尾 `/` 欠如、またはフロントエンドが `/assets/...` 絶対パス固定 | サーバー側で `/<app-id>` → `/<app-id>/` リダイレクト、`base: "./"`、`<base href>` + ベースパス解決を使う |
 | ポート指定時に `Address already in use` | Docker Desktop 等が `8080` 等を使用中 | `lsof -i :<port>` で衝突を確認し、`8090` など空きポートへ変更する |
 | サーバー再起動のたびにブラウザで 401（再ログイン） | トークン署名鍵（`TOKEN_SECRET`）が未設定で起動ごとに再生成されている | 環境ファイルへ固定のランダム `TOKEN_SECRET` を保存する |
+| `launchd` 常駐起動時に正しいパスワードでも 401 になる | `server.env` の PBKDF2 ハッシュをクォートせず、`source` 時に `$` が変数展開されている | `server.env` 内の値（特に `pbkdf2_sha256$...`）をシングルクォート `'...'` で囲む |
 | ブラウザで `502 Bad Gateway`（Tailscale Serve URL アクセス時） | ホスト側のバックエンドプロセスが停止している／ポート不一致 | `tailscale serve status` の転送先ポートと実際に `lsof` で Listen しているポートを一致させる |
 
 ---
