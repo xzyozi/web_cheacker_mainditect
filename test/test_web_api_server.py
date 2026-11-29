@@ -519,3 +519,74 @@ async def test_relay_reverse_proxy_auth_forwarding_and_unbuffered_sse(tmp_path):
         "requestId": "sse-1",
         "token": "tok-proxy",
     }
+
+
+@pytest.mark.asyncio
+async def test_subpath_base_path_mounts_ui_api_and_relay_under_identifier(tmp_path):
+    from aiohttp import web
+
+    base = _setup_workspace(tmp_path)
+    dist_dir = base / "web" / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text(
+        "<!DOCTYPE html><html><head><title>WCM</title></head><body>Web UI</body></html>",
+        encoding="utf-8",
+    )
+    (dist_dir / "assets" / "app.js").write_text("console.log('subpath');", encoding="utf-8")
+
+    upstream_app = web.Application()
+
+    async def upstream_control(request: web.Request) -> web.Response:
+        return web.json_response({"path": request.path, "controlSeq": 1, "control": {"holderId": None}})
+
+    upstream_app.router.add_get("/rooms/{room_id}/control", upstream_control)
+
+    auth = AuthConfig(static_token="tok-sub")
+    headers = {"Authorization": "Bearer tok-sub"}
+
+    with pytest.raises(ValueError, match="Invalid base_path"):
+        create_app(base_dir=base, auth_config=auth, base_path="/bad path")
+
+    async with TestServer(upstream_app) as upstream_server:
+        app = create_app(
+            base_dir=base,
+            auth_config=auth,
+            relay_upstream_url=f"http://127.0.0.1:{upstream_server.port}",
+            base_path="/web-checker/",
+        )
+        async with TestClient(TestServer(app)) as client:
+            # ルート / やプレフィックス無し API は別サービス領域のため 404
+            assert (await client.get("/")).status == 404
+            assert (await client.get("/api/health")).status == 404
+
+            # 末尾スラッシュなしは /web-checker/ へリダイレクト
+            redir = await client.get("/web-checker", allow_redirects=False)
+            assert redir.status == 302
+            assert redir.headers.get("Location") == "/web-checker/"
+
+            # /web-checker/ は <base> と <meta name="wcm-base-path"> を埋め込む
+            root_html = await client.get("/web-checker/")
+            assert root_html.status == 200
+            body_html = await root_html.text()
+            assert '<base href="/web-checker/" />' in body_html
+            assert '<meta name="wcm-base-path" content="/web-checker" />' in body_html
+
+            # サブパス配下の静的アセットと API と未存在 API
+            asset_res = await client.get("/web-checker/assets/app.js")
+            assert asset_res.status == 200
+            assert "subpath" in await asset_res.text()
+            assert asset_res.headers.get("Cache-Control") == "public, max-age=31536000, immutable"
+
+            health_res = await client.get("/web-checker/api/health")
+            assert health_res.status == 200
+            assert (await health_res.json())["relay_enabled"] is True
+
+            assert (await client.get("/web-checker/api/profiles")).status == 401
+            prof_res = await client.get("/web-checker/api/profiles", headers=headers)
+            assert prof_res.status == 200
+            assert (await prof_res.json())["profiles"] == ["jav"]
+
+            # サブパス配下の /relay プロキシもプレフィックス除去後に上流へ転送する
+            relay_res = await client.get("/web-checker/relay/rooms/prof-1/control?targetId=ui", headers=headers)
+            assert relay_res.status == 200
+            assert (await relay_res.json())["path"] == "/rooms/prof-1/control"

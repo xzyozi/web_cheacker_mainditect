@@ -33,6 +33,8 @@ from web_api.auth import AuthConfig
 logger = logging.getLogger(__name__)
 
 _PROFILE_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_BASE_PATH_SEGMENT_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_HEAD_TAG_RE = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
 _RESERVED_PROFILES = {"sample"}
 _PUBLIC_ROUTES = {("GET", "/api/health"), ("POST", "/api/auth/login")}
 _ALLOWED_CONFIG_SECTIONS = {"scan", "notification", "screenshot"}
@@ -102,6 +104,7 @@ BASE_DIR_KEY: web.AppKey[Path] = web.AppKey("base_dir", Path)
 RUNNER_KEY: web.AppKey[Callable[[str], Awaitable[int]]] = web.AppKey("scan_runner")
 TASKS_KEY: web.AppKey[_BackgroundTasks] = web.AppKey("background_tasks", _BackgroundTasks)
 LOGIN_LIMITER_KEY: web.AppKey[_LoginRateLimiter] = web.AppKey("login_limiter", _LoginRateLimiter)
+BASE_PATH_KEY: web.AppKey[str] = web.AppKey("base_path", str)
 RELAY_UPSTREAM_KEY: web.AppKey[str] = web.AppKey("relay_upstream_url", str)
 RELAY_CLIENT_SESSION_KEY: web.AppKey[aiohttp.ClientSession] = web.AppKey("relay_client_session", aiohttp.ClientSession)
 AUTH_SUBJECT_KEY: web.RequestKey[str] = web.RequestKey("auth_subject", str)
@@ -135,6 +138,30 @@ _HOP_BY_HOP_RESPONSE_HEADERS = frozenset(
         "content-encoding",
     }
 )
+
+
+def normalize_base_path(raw: str | None) -> str:
+    """公開用ベースパスを正規化する（ルートは ''、サブパスは '/<segment>' 形式）。"""
+    if raw is None:
+        return ""
+    trimmed = raw.strip()
+    if not trimmed or trimmed == "/":
+        return ""
+    segments = trimmed.strip("/").split("/")
+    if not all(_BASE_PATH_SEGMENT_RE.fullmatch(seg) for seg in segments):
+        raise ValueError(f"Invalid base_path: {raw!r}")
+    return "/" + "/".join(segments)
+
+
+def _strip_base_path(base_path: str, path: str) -> str:
+    if not base_path:
+        return path
+    if path == base_path:
+        return "/"
+    prefix = f"{base_path}/"
+    if path.startswith(prefix):
+        return path[len(base_path) :]
+    return path
 
 
 def _is_api_path(path: str) -> bool:
@@ -193,8 +220,9 @@ def _extract_bearer_token(request: web.Request) -> str | None:
 
 @web.middleware
 async def _auth_middleware(request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
-    is_relay = _is_relay_path(request.path)
-    if (request.method, request.path) in _PUBLIC_ROUTES or (not _is_api_path(request.path) and not is_relay):
+    rel_path = _strip_base_path(request.app.get(BASE_PATH_KEY, ""), request.path)
+    is_relay = _is_relay_path(rel_path)
+    if (request.method, rel_path) in _PUBLIC_ROUTES or (not _is_api_path(rel_path) and not is_relay):
         return await handler(request)
     if is_relay and request.method == "OPTIONS":
         return await handler(request)
@@ -205,7 +233,7 @@ async def _auth_middleware(request: web.Request, handler: Callable[[web.Request]
         return await handler(request)
 
     token = _extract_bearer_token(request)
-    if token is None and is_relay and request.method == "GET" and request.path.endswith("/notifications"):
+    if token is None and is_relay and request.method == "GET" and rel_path.endswith("/notifications"):
         query_token = request.query.get("token", "").strip()
         token = query_token or None
 
@@ -648,7 +676,8 @@ async def _handle_relay_proxy(request: web.Request) -> web.StreamResponse:
     session = request.app[RELAY_CLIENT_SESSION_KEY]
 
     raw_path = request.rel_url.raw_path
-    raw_suffix = raw_path[len("/relay") :] if raw_path.startswith("/relay") else ""
+    relay_prefix = f"{request.app.get(BASE_PATH_KEY, '')}/relay"
+    raw_suffix = raw_path[len(relay_prefix) :] if raw_path.startswith(relay_prefix) else ""
     target_url = f"{upstream_base}{raw_suffix}"
     if request.rel_url.raw_query_string:
         target_url = f"{target_url}?{request.rel_url.raw_query_string}"
@@ -716,14 +745,32 @@ async def _on_cleanup(app: web.Application) -> None:
             await session.close()
 
 
-def _make_static_handler(static_root: Path) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+def _render_index_html_with_base_path(index_file: Path, base_path: str) -> str | None:
+    if not base_path:
+        return None
+    raw_html = index_file.read_text(encoding="utf-8")
+    if not _HEAD_TAG_RE.search(raw_html):
+        return None
+    base_tags = f'<base href="{base_path}/" /><meta name="wcm-base-path" content="{base_path}" />'
+    return _HEAD_TAG_RE.sub(lambda match: f"{match.group(0)}\n  {base_tags}", raw_html, count=1)
+
+
+def _make_static_handler(
+    static_root: Path,
+    base_path: str = "",
+) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
     resolved_root = static_root.resolve()
     index_file = resolved_root / "index.html"
+    index_headers = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"}
 
     async def _handle_static(request: web.Request) -> web.StreamResponse:
-        if _is_api_path(request.path) or _is_relay_path(request.path):
+        if base_path and request.path == base_path:
+            raise web.HTTPFound(f"{base_path}/")
+
+        rel_path = _strip_base_path(base_path, request.path)
+        if _is_api_path(rel_path) or _is_relay_path(rel_path):
             return web.json_response({"error": "not_found"}, status=404)
-        rel = request.path.lstrip("/")
+        rel = rel_path.lstrip("/")
         if rel:
             candidate = (resolved_root / rel).resolve()
             if candidate.is_relative_to(resolved_root) and candidate.is_file():
@@ -731,10 +778,11 @@ def _make_static_handler(static_root: Path) -> Callable[[web.Request], Awaitable
                 return web.FileResponse(candidate, headers={"Cache-Control": cache_control})
             if rel.startswith("assets/"):
                 return web.Response(status=404, text="Not Found")
-        return web.FileResponse(
-            index_file,
-            headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
-        )
+
+        rendered_html = await asyncio.to_thread(_render_index_html_with_base_path, index_file, base_path)
+        if rendered_html is not None:
+            return web.Response(text=rendered_html, content_type="text/html", headers=index_headers)
+        return web.FileResponse(index_file, headers=index_headers)
 
     return _handle_static
 
@@ -749,9 +797,11 @@ def create_app(
     login_max_attempts: int = 5,
     login_fail_delay: float = 0.5,
     relay_upstream_url: str | None = None,
+    base_path: str | None = None,
 ) -> web.Application:
     """Web API アプリケーションを構築する。認証未設定かつ allow_insecure_local=False の場合は失敗する。"""
     resolved_base = Path(base_dir).resolve()
+    resolved_base_path = normalize_base_path(base_path if base_path is not None else os.environ.get("WCM_BASE_PATH"))
     resolved_auth = AuthConfig.from_env() if auth_config is None else auth_config
     if not resolved_auth.is_configured and not allow_insecure_local:
         raise ValueError(
@@ -776,6 +826,7 @@ def create_app(
 
     app = web.Application(middlewares=[_auth_middleware])
     app[BASE_DIR_KEY] = resolved_base
+    app[BASE_PATH_KEY] = resolved_base_path
     app[STORE_KEY] = store
     app[AUTH_KEY] = resolved_auth
     app[RUNNER_KEY] = scan_runner if scan_runner is not None else default_runner
@@ -791,41 +842,46 @@ def create_app(
     app.on_shutdown.append(_on_shutdown)
     app.on_cleanup.append(_on_cleanup)
 
+    p = resolved_base_path
     app.add_routes(
         [
-            web.get("/api/health", _handle_health),
-            web.post("/api/auth/login", _handle_login),
-            web.get("/api/auth/me", _handle_me),
-            web.get("/api/profiles", _handle_list_profiles),
-            web.get("/api/profiles/{profile}/urls", _handle_list_urls),
-            web.post("/api/profiles/{profile}/urls", _handle_add_url),
-            web.delete("/api/profiles/{profile}/urls", _handle_delete_url),
-            web.get("/api/profiles/{profile}/config", _handle_get_config),
-            web.put("/api/profiles/{profile}/config", _handle_put_config),
-            web.get("/api/profiles/{profile}/images/{filename}", _handle_get_image),
-            web.get("/api/profiles/{profile}/scans", _handle_list_profile_scans),
-            web.post("/api/profiles/{profile}/scans", _handle_start_scan),
-            web.get("/api/scans/{job_id}", _handle_get_scan),
-            web.get("/api/logs", _handle_list_logs),
-            web.get("/api/logs/{filename}", _handle_get_log),
-            web.post("/api/relay-store/rooms/create", _handle_relay_create_room),
-            web.post("/api/relay-store/rooms/get", _handle_relay_get_room),
-            web.post("/api/relay-store/control-responses/get", _handle_relay_get_control_response),
-            web.post("/api/relay-store/control/commit", _handle_relay_commit_control),
-            web.post("/api/relay-store/events/append", _handle_relay_append_events),
-            web.post("/api/relay-store/leases/expired", _handle_relay_expired_leases),
-            web.post("/api/relay-store/leases/next-expiry", _handle_relay_next_lease_expiry),
+            web.get(f"{p}/api/health", _handle_health),
+            web.post(f"{p}/api/auth/login", _handle_login),
+            web.get(f"{p}/api/auth/me", _handle_me),
+            web.get(f"{p}/api/profiles", _handle_list_profiles),
+            web.get(f"{p}/api/profiles/{{profile}}/urls", _handle_list_urls),
+            web.post(f"{p}/api/profiles/{{profile}}/urls", _handle_add_url),
+            web.delete(f"{p}/api/profiles/{{profile}}/urls", _handle_delete_url),
+            web.get(f"{p}/api/profiles/{{profile}}/config", _handle_get_config),
+            web.put(f"{p}/api/profiles/{{profile}}/config", _handle_put_config),
+            web.get(f"{p}/api/profiles/{{profile}}/images/{{filename}}", _handle_get_image),
+            web.get(f"{p}/api/profiles/{{profile}}/scans", _handle_list_profile_scans),
+            web.post(f"{p}/api/profiles/{{profile}}/scans", _handle_start_scan),
+            web.get(f"{p}/api/scans/{{job_id}}", _handle_get_scan),
+            web.get(f"{p}/api/logs", _handle_list_logs),
+            web.get(f"{p}/api/logs/{{filename}}", _handle_get_log),
+            web.post(f"{p}/api/relay-store/rooms/create", _handle_relay_create_room),
+            web.post(f"{p}/api/relay-store/rooms/get", _handle_relay_get_room),
+            web.post(f"{p}/api/relay-store/control-responses/get", _handle_relay_get_control_response),
+            web.post(f"{p}/api/relay-store/control/commit", _handle_relay_commit_control),
+            web.post(f"{p}/api/relay-store/events/append", _handle_relay_append_events),
+            web.post(f"{p}/api/relay-store/leases/expired", _handle_relay_expired_leases),
+            web.post(f"{p}/api/relay-store/leases/next-expiry", _handle_relay_next_lease_expiry),
         ]
     )
 
     if resolved_relay_upstream is not None:
-        app.router.add_route("*", "/relay", _handle_relay_proxy)
-        app.router.add_route("*", "/relay/{tail:.*}", _handle_relay_proxy)
+        app.router.add_route("*", f"{p}/relay", _handle_relay_proxy)
+        app.router.add_route("*", f"{p}/relay/{{tail:.*}}", _handle_relay_proxy)
 
     resolved_static = (Path(static_dir) if static_dir is not None else resolved_base / "web" / "dist").resolve()
     if resolved_static.is_dir() and (resolved_static / "index.html").is_file():
-        static_handler = _make_static_handler(resolved_static)
-        app.router.add_get("/{tail:.*}", static_handler)
+        static_handler = _make_static_handler(resolved_static, base_path=resolved_base_path)
+        if resolved_base_path:
+            app.router.add_get(resolved_base_path, static_handler)
+            app.router.add_get(f"{resolved_base_path}/{{tail:.*}}", static_handler)
+        else:
+            app.router.add_get("/{tail:.*}", static_handler)
 
     return app
 
@@ -849,6 +905,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=8080, help="Listen port (default: 8080)")
     parser.add_argument("--base-dir", default=".", help="Project base directory")
     parser.add_argument(
+        "--base-path",
+        default=None,
+        help="Optional URL subpath prefix such as /web-checker (default: WCM_BASE_PATH or root /)",
+    )
+    parser.add_argument(
         "--allow-insecure-local",
         action="store_true",
         help="Allow running without auth ONLY when bound to loopback host",
@@ -867,6 +928,7 @@ def main(argv: list[str] | None = None) -> None:
         base_dir=args.base_dir,
         allow_insecure_local=args.allow_insecure_local,
         relay_upstream_url=args.relay_upstream_url,
+        base_path=args.base_path,
     )
     web.run_app(app, host=args.host, port=args.port)
 

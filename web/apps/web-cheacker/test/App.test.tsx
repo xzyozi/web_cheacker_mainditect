@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { OpsApiClient, createMemoryTokenStore } from "@ops-ui/kit";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { WebCheackerConsole, resolveRelayUrl } from "../src/App.js";
+import { WebCheackerConsole, resolveApiBaseUrl, resolveRelayUrl } from "../src/App.js";
 
 function jsonRes(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -155,5 +155,25 @@ describe("WebCheackerConsole", () => {
     await waitFor(() => {
       expect(screen.queryByText("Sync: API直結")).not.toBeInTheDocument();
     });
+  });
+
+  it("meta[name=wcm-base-path] からサブパス識別子のベースURLを解決できる", () => {
+    expect(resolveApiBaseUrl(undefined)).toBe("");
+    const meta = document.createElement("meta");
+    meta.name = "wcm-base-path";
+    meta.content = "/web-checker/";
+    document.head.appendChild(meta);
+    try {
+      expect(resolveApiBaseUrl(undefined)).toBe("/web-checker");
+      expect(resolveApiBaseUrl("https://example.ts.net/custom/")).toBe("https://example.ts.net/custom");
+      const subpathClient = new OpsApiClient({
+        baseUrl: resolveApiBaseUrl(undefined),
+        tokenStore: createMemoryTokenStore(),
+      });
+      expect(subpathClient.buildUrl("/api/health")).toBe("/web-checker/api/health");
+      expect(resolveRelayUrl(undefined, true, subpathClient)).toBe("/web-checker/relay");
+    } finally {
+      meta.remove();
+    }
   });
 });

@@ -37,6 +37,19 @@ export interface WebCheackerConsoleProps {
   relayUrl?: string;
 }
 
+export function resolveApiBaseUrl(explicitBaseUrl?: string): string {
+  if (explicitBaseUrl !== undefined && explicitBaseUrl !== "") {
+    return explicitBaseUrl.replace(/\/+$/, "");
+  }
+  if (typeof document !== "undefined") {
+    const metaContent = document.querySelector('meta[name="wcm-base-path"]')?.getAttribute("content");
+    if (metaContent) {
+      return metaContent.replace(/\/+$/, "");
+    }
+  }
+  return "";
+}
+
 export function resolveRelayUrl(
   explicitRelayUrl: string | undefined,
   relayEnabled: boolean,

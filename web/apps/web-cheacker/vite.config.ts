@@ -6,6 +6,7 @@ import { defineConfig } from "vite";
 const appDir = dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  base: "./",
   plugins: [react()],
   build: {
     outDir: resolve(appDir, "../../dist"),
