@@ -3,6 +3,7 @@ from .sqlite_store import (
     InvalidUrlError,
     ScanAlreadyRunningError,
     SQLiteStateStore,
+    atomic_write_text,
 )
 
 __all__ = [
@@ -10,4 +11,5 @@ __all__ = [
     "InvalidUrlError",
     "SQLiteStateStore",
     "ScanAlreadyRunningError",
+    "atomic_write_text",
 ]

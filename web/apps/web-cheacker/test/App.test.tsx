@@ -95,4 +95,31 @@ describe("WebCheackerConsole", () => {
       expect(screen.getByText(/ジョブを開始しました/)).toBeInTheDocument();
     });
   });
+
+  it("APIエラー時にURL追加エラーを表示する", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/health")) return jsonRes({ status: "ok", auth_configured: false });
+      if (url.endsWith("/api/profiles")) return jsonRes({ profiles: ["jav"] });
+      if (url.endsWith("/api/profiles/jav/urls") && method === "GET") return jsonRes({ profile: "jav", urls: [] });
+      if (url.endsWith("/api/profiles/jav/urls") && method === "POST") {
+        return jsonRes({ error: "duplicate_url", message: "URL already registered" }, 409);
+      }
+      if (url.endsWith("/api/profiles/jav/config")) return jsonRes({ profile: "jav", source: "default", config: {} });
+      if (url.endsWith("/api/profiles/jav/scans")) return jsonRes({ profile: "jav", jobs: [] });
+      return jsonRes({ error: "not_found" }, 404);
+    });
+
+    const client = new OpsApiClient({ tokenStore: createMemoryTokenStore(), fetchImpl: fetchMock });
+    render(<WebCheackerConsole client={client} />);
+
+    fireEvent.change(await screen.findByLabelText("追加する監視URL"), {
+      target: { value: "https://example.com/dup" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "URL を追加" }));
+
+    expect(await screen.findByText(/URL already registered/)).toBeInTheDocument();
+  });
 });
