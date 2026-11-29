@@ -73,7 +73,10 @@ related_documents:
 - **欠点・コスト**: 実行側マシンをスリープさせない運用が必要。`cheacker_url.json` と SQLite の同期境界をテストで担保する必要がある。
 - **影響を受ける正本文書**: 今後の UI / Relay 実装完了時に `WCM-BD-001`・`WCM-DD-001`・`WCM-DS-001`（対象範囲、Web UI / SQLite / 排他制御）を更新する。
 - **移行・ロールバック**: 既存の `cheacker_url.json` は引き続き残るため、Web API を止めれば従来の CLI 単体運用へ即座に戻せる。
-- **セキュリティ・運用上の影響**: `mail.yaml` の秘密情報は Web API で返却・更新対象にしない。
+- **セキュリティ・運用上の影響**:
+  - `mail.yaml` の秘密情報は Web API で返却・更新対象にしない。
+  - `WCM_TOKEN_SECRET` を未設定のまま起動すると起動ごとに乱数シークレットが生成されるため、サーバー再起動のたびに発行済み Bearer トークンが全失効する。再起動を跨いでセッションを維持する場合は `WCM_TOKEN_SECRET` を固定設定する。
+  - ブラウザ側の Bearer トークン保持は `@ops-ui/kit` の `localStorage`（`createLocalTokenStore`）を使用する。XSS によりトークンが読み取られるリスクがあるため、`localStorage` 採用は Tailscale 閉域 VPN 内の個人運用であることを前提に許容する（静的 HTML 応答へ `X-Content-Type-Options: nosniff` を付与し、将来の多人数・公開運用時は `sessionStorage` または `HttpOnly` Cookie 方式へ切り替える）。
 
 ## 5. 関連文書・後続作業
 

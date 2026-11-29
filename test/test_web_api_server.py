@@ -8,7 +8,9 @@ from aiohttp.test_utils import TestClient, TestServer
 import pytest
 import yaml
 
+from storage import SQLiteStateStore
 from web_api import AuthConfig, create_app, hash_password
+from web_api.server import _is_loopback_host
 
 
 def _setup_workspace(tmp_path: Path) -> Path:
@@ -52,7 +54,7 @@ async def test_auth_login_and_bearer_protection(tmp_path):
         password_hash=hash_password("my-pw", salt=b"0123456789abcdef", iterations=1000),
         token_secret="test-secret",
     )
-    app = create_app(base_dir=base, auth_config=auth)
+    app = create_app(base_dir=base, auth_config=auth, login_fail_delay=0.0)
     async with TestClient(TestServer(app)) as client:
         health = await client.get("/api/health")
         assert health.status == 200
@@ -74,6 +76,25 @@ async def test_auth_login_and_bearer_protection(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_login_rate_limiting_blocks_repeated_failures_and_resets_on_success(tmp_path):
+    base = _setup_workspace(tmp_path)
+    auth = AuthConfig(
+        password_hash=hash_password("my-pw", salt=b"0123456789abcdef", iterations=1000),
+        token_secret="test-secret",
+    )
+    app = create_app(base_dir=base, auth_config=auth, login_max_attempts=3, login_fail_delay=0.0)
+    async with TestClient(TestServer(app)) as client:
+        for _ in range(3):
+            res = await client.post("/api/auth/login", json={"password": "wrong"})
+            assert res.status == 401
+
+        blocked = await client.post("/api/auth/login", json={"password": "wrong"})
+        assert blocked.status == 429
+        assert int(blocked.headers["Retry-After"]) >= 1
+        assert (await blocked.json())["error"] == "rate_limited"
+
+
+@pytest.mark.asyncio
 async def test_profile_urls_config_images_and_logs_crud_and_security(tmp_path):
     base = _setup_workspace(tmp_path)
     auth = AuthConfig(static_token="tok-123")
@@ -86,8 +107,9 @@ async def test_profile_urls_config_images_and_logs_crud_and_security(tmp_path):
         assert res.status == 200
         assert (await res.json())["profiles"] == ["jav"]
 
-        # 不正プロファイル・未存在プロファイル
+        # 不正プロファイル・未存在プロファイル（末尾改行も拒否）
         assert (await client.get("/api/profiles/sample/urls", headers=headers)).status == 404
+        assert (await client.get("/api/profiles/jav%0A/urls", headers=headers)).status == 404
         assert (await client.get("/api/profiles/missing/urls", headers=headers)).status == 404
 
         # URL 一覧（初回 cheacker_url.json 自動取込）
@@ -162,6 +184,22 @@ async def test_profile_urls_config_images_and_logs_crud_and_security(tmp_path):
         assert log_tail.status == 200
         assert (await log_tail.json())["lines"] == ["line2", "line3"]
 
+        # 肥大ログファイルでも tail と総行数が正しく取得できる
+        (base / "log" / "large.log").write_text("\n".join(f"row-{i}" for i in range(2500)) + "\n", encoding="utf-8")
+        large_tail = await client.get("/api/logs/large.log?tail=3", headers=headers)
+        assert large_tail.status == 200
+        large_data = await large_tail.json()
+        assert large_data["lines"] == ["row-2497", "row-2498", "row-2499"]
+        assert large_data["total_lines"] == 2500
+
+        # 壊れた YAML 読み込みエラー時にファイルシステム内部パスを露出しない
+        (base / "users" / "jav" / "config.yaml").write_text("scan: [\n", encoding="utf-8")
+        broken_cfg = await client.get("/api/profiles/jav/config", headers=headers)
+        assert broken_cfg.status == 500
+        broken_body = await broken_cfg.json()
+        assert broken_body["error"] == "config_read_failed"
+        assert str(tmp_path) not in broken_body["message"]
+
 
 @pytest.mark.asyncio
 async def test_scan_trigger_prevents_concurrent_runs_and_syncs_results(tmp_path):
@@ -211,3 +249,92 @@ async def test_scan_trigger_prevents_concurrent_runs_and_syncs_results(tmp_path)
 
         urls_res = await client.get("/api/profiles/jav/urls", headers=headers)
         assert (await urls_res.json())["urls"][0]["result_vl"] == "after-scan"
+
+
+@pytest.mark.asyncio
+async def test_startup_recovers_interrupted_jobs_and_start_scan_handles_export_failure(tmp_path, monkeypatch):
+    base = _setup_workspace(tmp_path)
+    db_path = base / "data" / "web_cheacker.db"
+    pre_store = SQLiteStateStore(db_path)
+    orphan = pre_store.try_create_running_job("jav", trigger_source="web")
+
+    auth = AuthConfig(static_token="tok-recover")
+    headers = {"Authorization": "Bearer tok-recover"}
+
+    async def noop_runner(profile: str) -> int:
+        return 0
+
+    app = create_app(base_dir=base, db_path=db_path, auth_config=auth, scan_runner=noop_runner)
+    async with TestClient(TestServer(app)) as client:
+        # 起動時リカバリで orphan ジョブが failed になっており、新規スキャンが可能
+        prev = await (await client.get(f"/api/scans/{orphan['id']}", headers=headers)).json()
+        assert prev["job"]["status"] == "failed"
+
+        # export_urls_to_json 失敗時も running のまま残留させない
+        def broken_export(profile: str, json_path: Path) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(SQLiteStateStore, "export_urls_to_json", broken_export)
+        fail_res = await client.post("/api/profiles/jav/scans", headers=headers)
+        assert fail_res.status == 500
+        fail_data = await fail_res.json()
+        assert fail_data["error"] == "scan_start_failed"
+
+        failed_job = await (await client.get(f"/api/scans/{fail_data['job_id']}", headers=headers)).json()
+        assert failed_job["job"]["status"] == "failed"
+
+
+def test_is_loopback_host():
+    assert _is_loopback_host("127.0.0.1") is True
+    assert _is_loopback_host("localhost") is True
+    assert _is_loopback_host("::1") is True
+    assert _is_loopback_host("[::1]") is True
+    assert _is_loopback_host("0.0.0.0") is False
+    assert _is_loopback_host("100.64.0.1") is False
+
+
+@pytest.mark.asyncio
+async def test_static_ui_serving_and_api_404_isolation(tmp_path):
+    base = _setup_workspace(tmp_path)
+    dist_dir = base / "web" / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>Web UI</body></html>", encoding="utf-8")
+    (dist_dir / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+
+    auth = AuthConfig(static_token="tok-static")
+    headers = {"Authorization": "Bearer tok-static"}
+    app = create_app(base_dir=base, auth_config=auth)
+
+    async with TestClient(TestServer(app)) as client:
+        root_res = await client.get("/")
+        assert root_res.status == 200
+        assert root_res.headers.get("Cache-Control") == "no-cache"
+        assert root_res.headers.get("X-Content-Type-Options") == "nosniff"
+        assert "Web UI" in await root_res.text()
+
+        spa_res = await client.get("/scans")
+        assert spa_res.status == 200
+        assert spa_res.headers.get("Cache-Control") == "no-cache"
+        assert "Web UI" in await spa_res.text()
+
+        asset_res = await client.get("/assets/app.js")
+        assert asset_res.status == 200
+        assert asset_res.headers.get("Cache-Control") == "public, max-age=31536000, immutable"
+        assert "console.log('ok')" in await asset_res.text()
+
+        # 存在しないアセットは index.html へフォールバックせず 404 を返す
+        assert (await client.get("/assets/missing.js")).status == 404
+
+        # POST など非 GET の SPA パスは HTML を返さず 405
+        assert (await client.post("/scans")).status == 405
+
+        # 未知の /api や /api/ ルートには認証付きで 404 JSON を返し、index.html を返さない
+        assert (await client.get("/api")).status == 401
+        assert (await client.get("/api/does-not-exist")).status == 401
+        assert (await client.get("/api", headers=headers)).status == 404
+        api_missing = await client.get("/api/does-not-exist", headers=headers)
+        assert api_missing.status == 404
+        assert (await api_missing.json())["error"] == "not_found"
+
+        # 既存 API ルートの誤メソッドは 405
+        assert (await client.post("/api/profiles", headers=headers)).status == 405

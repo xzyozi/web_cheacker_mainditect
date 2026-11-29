@@ -22,3 +22,6 @@ test/*.txt
 .coverage
 .venv
 venv
+web/node_modules/
+web/dist/
+web/packages/*/dist/

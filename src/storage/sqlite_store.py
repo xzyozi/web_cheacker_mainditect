@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import tempfile
 from typing import Any
 from urllib.parse import urlparse
 import uuid
@@ -81,6 +82,28 @@ class ScanAlreadyRunningError(RuntimeError):
     def __init__(self, job_id: str) -> None:
         self.job_id = job_id
         super().__init__(f"Scan job '{job_id}' is already running for this profile.")
+
+
+def atomic_write_text(target: Path, content: str, encoding: str = "utf-8") -> None:
+    """一時ファイルを同一ディレクトリに作成し、原子的置換でテキストを書き込む。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding=encoding,
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _utc_now_iso() -> str:
@@ -268,7 +291,6 @@ class SQLiteStateStore:
     def export_urls_to_json(self, profile: str, json_path: str | Path) -> None:
         """DB の該当プロファイル一覧を既存の cheacker_url.json 形式へ原子的に書き出す。"""
         target = Path(json_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
         rows = self.list_urls(profile)
         payload = [
             {
@@ -283,9 +305,7 @@ class SQLiteStateStore:
             }
             for r in rows
         ]
-        tmp_path = target.with_name(f"{target.name}.tmp")
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=4), encoding="utf-8")
-        os.replace(tmp_path, target)
+        atomic_write_text(target, json.dumps(payload, ensure_ascii=False, indent=4))
 
     def list_urls(self, profile: str) -> list[dict[str, Any]]:
         """指定プロファイルの監視 URL 一覧を登録順で返す。"""
@@ -343,6 +363,23 @@ class SQLiteStateStore:
                 raise
         assert row is not None
         return _normalize_job(row)
+
+    def fail_interrupted_jobs(
+        self,
+        reason: str = "Scan job interrupted by server restart or unexpected termination.",
+    ) -> int:
+        """起動時リカバリとして未終了（queued / running）のジョブを failed へ更新する。"""
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE scan_jobs
+                SET status = 'failed', finished_at = ?, error_message = ?
+                WHERE status IN ('queued', 'running')
+                """,
+                (now, reason),
+            )
+        return cursor.rowcount
 
     def finish_job(
         self,

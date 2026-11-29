@@ -1,0 +1,28 @@
+{
+  "name": "@ops-ui/kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "汎用運用・管理画面UIキット（認証・設定フォーム・ジョブ実行・ログビューア・control-sync-ui連携）",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./styles.css": "./src/styles.css"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@csu/core": "file:../../../libs/control-sync-ui/packages/core",
+    "@csu/storage-indexeddb": "file:../../../libs/control-sync-ui/packages/storage-indexeddb",
+    "@csu/transport-http": "file:../../../libs/control-sync-ui/packages/transport-http"
+  },
+  "peerDependencies": {
+    "react": "^18.3.0 || ^19.0.0",
+    "react-dom": "^18.3.0 || ^19.0.0"
+  }
+}

@@ -4,24 +4,32 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import deque
 from datetime import datetime, timezone
+import ipaddress
 import logging
-import os
+import math
 from pathlib import Path
 import re
 import sys
+import time
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlparse
 
 from aiohttp import web
 import yaml
 
-from storage import DuplicateUrlError, InvalidUrlError, ScanAlreadyRunningError, SQLiteStateStore
+from storage import (
+    DuplicateUrlError,
+    InvalidUrlError,
+    ScanAlreadyRunningError,
+    SQLiteStateStore,
+    atomic_write_text,
+)
 from web_api.auth import AuthConfig
 
 logger = logging.getLogger(__name__)
 
-_PROFILE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_PROFILE_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _RESERVED_PROFILES = {"sample"}
 _PUBLIC_ROUTES = {("GET", "/api/health"), ("POST", "/api/auth/login")}
 _ALLOWED_CONFIG_SECTIONS = {"scan", "notification", "screenshot"}
@@ -45,16 +53,61 @@ class _BackgroundTasks:
             await asyncio.gather(*pending, return_exceptions=True)
 
 
+class _LoginRateLimiter:
+    """クライアント単位のログイン失敗回数と待機時間を管理する簡易レートリミッタ。"""
+
+    def __init__(
+        self,
+        max_attempts: int = 5,
+        window_seconds: float = 60.0,
+        fail_delay_seconds: float = 0.5,
+    ) -> None:
+        self.max_attempts = max(1, max_attempts)
+        self.window_seconds = max(1.0, window_seconds)
+        self.fail_delay_seconds = max(0.0, fail_delay_seconds)
+        self._failures: dict[str, deque[float]] = {}
+
+    def _prune(self, key: str, now: float) -> deque[float]:
+        bucket = self._failures.get(key)
+        if bucket is None:
+            bucket = deque()
+            self._failures[key] = bucket
+        cutoff = now - self.window_seconds
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        return bucket
+
+    def check_retry_after(self, key: str, now: float | None = None) -> int | None:
+        ts = time.monotonic() if now is None else now
+        bucket = self._prune(key, ts)
+        if len(bucket) < self.max_attempts:
+            return None
+        return max(1, math.ceil((bucket[0] + self.window_seconds) - ts))
+
+    def record_failure(self, key: str, now: float | None = None) -> None:
+        ts = time.monotonic() if now is None else now
+        bucket = self._prune(key, ts)
+        bucket.append(ts)
+
+    def reset(self, key: str) -> None:
+        self._failures.pop(key, None)
+
+
 STORE_KEY: web.AppKey[SQLiteStateStore] = web.AppKey("sqlite_store", SQLiteStateStore)
 AUTH_KEY: web.AppKey[AuthConfig] = web.AppKey("auth_config", AuthConfig)
 BASE_DIR_KEY: web.AppKey[Path] = web.AppKey("base_dir", Path)
 RUNNER_KEY: web.AppKey[Callable[[str], Awaitable[int]]] = web.AppKey("scan_runner")
 TASKS_KEY: web.AppKey[_BackgroundTasks] = web.AppKey("background_tasks", _BackgroundTasks)
+LOGIN_LIMITER_KEY: web.AppKey[_LoginRateLimiter] = web.AppKey("login_limiter", _LoginRateLimiter)
 AUTH_SUBJECT_KEY: web.RequestKey[str] = web.RequestKey("auth_subject", str)
 
 
+def _is_api_path(path: str) -> bool:
+    return path == "/api" or path.startswith("/api/")
+
+
 def _validate_profile_name(profile: str) -> str | None:
-    if not _PROFILE_RE.match(profile) or profile in _RESERVED_PROFILES:
+    if not _PROFILE_RE.fullmatch(profile) or profile in _RESERVED_PROFILES:
         return None
     return profile
 
@@ -101,7 +154,7 @@ def _extract_bearer_token(request: web.Request) -> str | None:
 
 @web.middleware
 async def _auth_middleware(request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]):
-    if (request.method, request.path) in _PUBLIC_ROUTES or not request.path.startswith("/api/"):
+    if (request.method, request.path) in _PUBLIC_ROUTES or not _is_api_path(request.path):
         return await handler(request)
 
     auth = request.app[AUTH_KEY]
@@ -126,6 +179,17 @@ async def _handle_login(request: web.Request) -> web.Response:
     auth = request.app[AUTH_KEY]
     if not auth.login_enabled:
         return web.json_response({"error": "login_disabled", "message": "Password login is not enabled."}, status=400)
+
+    limiter = request.app[LOGIN_LIMITER_KEY]
+    client_key = request.remote or "unknown"
+    retry_after = limiter.check_retry_after(client_key)
+    if retry_after is not None:
+        return web.json_response(
+            {"error": "rate_limited", "message": "Too many failed login attempts."},
+            status=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
     try:
         body = await request.json()
     except ValueError:
@@ -135,8 +199,12 @@ async def _handle_login(request: web.Request) -> web.Response:
 
     password = body.get("password")
     if not isinstance(password, str) or not auth.verify_password(password):
+        limiter.record_failure(client_key)
+        if limiter.fail_delay_seconds > 0:
+            await asyncio.sleep(limiter.fail_delay_seconds)
         return web.json_response({"error": "invalid_credentials"}, status=401)
 
+    limiter.reset(client_key)
     token, expires_at = auth.issue_token("operator")
     return web.json_response({"token": token, "token_type": "Bearer", "expires_at": expires_at})
 
@@ -162,8 +230,14 @@ async def _handle_list_urls(request: web.Request) -> web.Response:
         return web.json_response({"error": "profile_not_found"}, status=404)
 
     store = request.app[STORE_KEY]
-    store.import_urls_from_json_if_empty(profile, profile_dir / "cheacker_url.json")
-    return web.json_response({"profile": profile, "urls": store.list_urls(profile)})
+    json_path = profile_dir / "cheacker_url.json"
+
+    def _load() -> list[dict[str, Any]]:
+        store.import_urls_from_json_if_empty(profile, json_path)
+        return store.list_urls(profile)
+
+    urls = await asyncio.to_thread(_load)
+    return web.json_response({"profile": profile, "urls": urls})
 
 
 async def _handle_add_url(request: web.Request) -> web.Response:
@@ -181,15 +255,20 @@ async def _handle_add_url(request: web.Request) -> web.Response:
 
     store = request.app[STORE_KEY]
     json_path = profile_dir / "cheacker_url.json"
-    store.import_urls_from_json_if_empty(profile, json_path)
+
+    def _add() -> dict[str, Any]:
+        store.import_urls_from_json_if_empty(profile, json_path)
+        created_row = store.add_url(profile, body["url"])
+        store.export_urls_to_json(profile, json_path)
+        return created_row
+
     try:
-        created = store.add_url(profile, body["url"])
+        created = await asyncio.to_thread(_add)
     except InvalidUrlError as e:
         return web.json_response({"error": "invalid_url", "message": str(e)}, status=400)
     except DuplicateUrlError as e:
         return web.json_response({"error": "duplicate_url", "message": str(e)}, status=409)
 
-    store.export_urls_to_json(profile, json_path)
     return web.json_response({"profile": profile, "item": created}, status=201)
 
 
@@ -200,26 +279,35 @@ async def _handle_delete_url(request: web.Request) -> web.Response:
         return web.json_response({"error": "profile_not_found"}, status=404)
 
     target_url = request.query.get("url")
-    if target_url is None:
-        try:
-            body = await request.json()
-        except ValueError:
-            body = None
-        if isinstance(body, dict) and isinstance(body.get("url"), str):
-            target_url = body["url"]
-
     if not target_url:
         return web.json_response({"error": "missing_url"}, status=400)
 
     store = request.app[STORE_KEY]
     json_path = profile_dir / "cheacker_url.json"
-    store.import_urls_from_json_if_empty(profile, json_path)
-    deleted = store.delete_url(profile, target_url)
+
+    def _delete() -> bool:
+        store.import_urls_from_json_if_empty(profile, json_path)
+        deleted_ok = store.delete_url(profile, target_url)
+        if deleted_ok:
+            store.export_urls_to_json(profile, json_path)
+        return deleted_ok
+
+    deleted = await asyncio.to_thread(_delete)
     if not deleted:
         return web.json_response({"error": "url_not_found"}, status=404)
 
-    store.export_urls_to_json(profile, json_path)
     return web.json_response({"deleted": True, "url": target_url})
+
+
+def _sync_read_config(profile_dir: Path, base_dir: Path) -> tuple[str, dict[str, Any]]:
+    user_cfg_path = profile_dir / "config.yaml"
+    common_cfg_path = base_dir / "users" / "config.yaml"
+    for candidate_source, candidate_path in (("profile", user_cfg_path), ("common", common_cfg_path)):
+        if candidate_path.is_file():
+            loaded = yaml.safe_load(candidate_path.read_text(encoding="utf-8"))
+            cfg_data = loaded if isinstance(loaded, dict) else {}
+            return candidate_source, cfg_data
+    return "default", {}
 
 
 async def _handle_get_config(request: web.Request) -> web.Response:
@@ -229,20 +317,13 @@ async def _handle_get_config(request: web.Request) -> web.Response:
     if profile_dir is None:
         return web.json_response({"error": "profile_not_found"}, status=404)
 
-    user_cfg_path = profile_dir / "config.yaml"
-    common_cfg_path = base_dir / "users" / "config.yaml"
-
-    source = "default"
-    cfg_data: dict[str, Any] = {}
-    for candidate_source, candidate_path in (("profile", user_cfg_path), ("common", common_cfg_path)):
-        if candidate_path.is_file():
-            try:
-                loaded = yaml.safe_load(candidate_path.read_text(encoding="utf-8"))
-                cfg_data = loaded if isinstance(loaded, dict) else {}
-                source = candidate_source
-                break
-            except (yaml.YAMLError, OSError, UnicodeDecodeError) as e:
-                return web.json_response({"error": "config_read_failed", "message": str(e)}, status=500)
+    try:
+        source, cfg_data = await asyncio.to_thread(_sync_read_config, profile_dir, base_dir)
+    except (yaml.YAMLError, OSError, UnicodeDecodeError):
+        logger.exception(f"Failed to read config for profile '{profile}'")
+        return web.json_response(
+            {"error": "config_read_failed", "message": "Failed to read configuration file."}, status=500
+        )
 
     return web.json_response({"profile": profile, "source": source, "config": cfg_data})
 
@@ -275,10 +356,8 @@ async def _handle_put_config(request: web.Request) -> web.Response:
             return web.json_response({"error": "invalid_section_type", "section": sec}, status=400)
 
     target = profile_dir / "config.yaml"
-    tmp_path = profile_dir / "config.yaml.tmp"
     yaml_text = yaml.safe_dump(raw_config, allow_unicode=True, sort_keys=False)
-    tmp_path.write_text(yaml_text, encoding="utf-8")
-    os.replace(tmp_path, target)
+    await asyncio.to_thread(atomic_write_text, target, yaml_text)
     return web.json_response({"profile": profile, "source": "profile", "config": raw_config})
 
 
@@ -298,8 +377,7 @@ async def _handle_get_image(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(target)
 
 
-async def _handle_list_logs(request: web.Request) -> web.Response:
-    log_dir = request.app[BASE_DIR_KEY] / "log"
+def _sync_list_logs(log_dir: Path) -> list[dict[str, Any]]:
     files: list[dict[str, Any]] = []
     if log_dir.is_dir():
         candidates = [p for p in log_dir.iterdir() if p.is_file() and p.suffix == ".log"]
@@ -308,6 +386,22 @@ async def _handle_list_logs(request: web.Request) -> web.Response:
             stat = p.stat()
             mtime = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z")
             files.append({"name": p.name, "size": stat.st_size, "modified_at": mtime})
+    return files
+
+
+def _read_log_tail(target: Path, tail_count: int) -> tuple[list[str], int]:
+    buf: deque[str] = deque(maxlen=tail_count)
+    total_lines = 0
+    with target.open("r", encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            total_lines += 1
+            buf.append(line.rstrip("\r\n"))
+    return list(buf), total_lines
+
+
+async def _handle_list_logs(request: web.Request) -> web.Response:
+    log_dir = request.app[BASE_DIR_KEY] / "log"
+    files = await asyncio.to_thread(_sync_list_logs, log_dir)
     return web.json_response({"logs": files})
 
 
@@ -326,8 +420,8 @@ async def _handle_get_log(request: web.Request) -> web.Response:
     except ValueError:
         tail_count = 200
 
-    lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
-    return web.json_response({"name": target.name, "lines": lines[-tail_count:], "total_lines": len(lines)})
+    lines, total_lines = await asyncio.to_thread(_read_log_tail, target, tail_count)
+    return web.json_response({"name": target.name, "lines": lines, "total_lines": total_lines})
 
 
 async def _execute_scan_job(
@@ -341,26 +435,32 @@ async def _execute_scan_job(
     try:
         exit_code = await runner(profile)
         if exit_code == 0:
-            synced = store.sync_urls_from_json(profile, json_path)
-            store.finish_job(
+            synced = await asyncio.to_thread(store.sync_urls_from_json, profile, json_path)
+            await asyncio.to_thread(
+                store.finish_job,
                 job_id,
                 status="succeeded",
                 exit_code=exit_code,
                 summary={"url_count": len(synced)},
             )
         else:
-            store.finish_job(
+            await asyncio.to_thread(
+                store.finish_job,
                 job_id,
                 status="failed",
                 exit_code=exit_code,
                 error_message=f"Scan process exited with code {exit_code}.",
             )
     except asyncio.CancelledError:
-        store.finish_job(job_id, status="failed", error_message="Scan job cancelled during shutdown.")
+        await asyncio.to_thread(
+            store.finish_job, job_id, status="failed", error_message="Scan job cancelled during shutdown."
+        )
         raise
     except Exception as e:  # noqa: BLE001 - バックグラウンドジョブ境界: 例外を記録しジョブ状態を failed へ確定する
         logger.exception(f"Unexpected failure running scan job {job_id} for profile '{profile}'")
-        store.finish_job(job_id, status="failed", error_message=str(e))
+        await asyncio.to_thread(
+            store.finish_job, job_id, status="failed", error_message=f"Unexpected error ({type(e).__name__})."
+        )
 
 
 async def _handle_start_scan(request: web.Request) -> web.Response:
@@ -371,16 +471,30 @@ async def _handle_start_scan(request: web.Request) -> web.Response:
 
     store = request.app[STORE_KEY]
     json_path = profile_dir / "cheacker_url.json"
-    store.import_urls_from_json_if_empty(profile, json_path)
+
+    def _create_job() -> dict[str, Any]:
+        store.import_urls_from_json_if_empty(profile, json_path)
+        return store.try_create_running_job(profile, trigger_source="web")
 
     try:
-        job = store.try_create_running_job(profile, trigger_source="web")
+        job = await asyncio.to_thread(_create_job)
     except ScanAlreadyRunningError as e:
         return web.json_response({"error": "scan_already_running", "job_id": e.job_id}, status=409)
 
-    store.export_urls_to_json(profile, json_path)
-    task = asyncio.create_task(_execute_scan_job(request.app, job["id"], profile, json_path))
-    request.app[TASKS_KEY].track(task)
+    try:
+        await asyncio.to_thread(store.export_urls_to_json, profile, json_path)
+        task = asyncio.create_task(_execute_scan_job(request.app, job["id"], profile, json_path))
+        request.app[TASKS_KEY].track(task)
+    except Exception as e:  # noqa: BLE001 - ジョブ登録後の初期化失敗時に running のまま残留させない
+        logger.exception(f"Failed to start scan job {job['id']} for profile '{profile}'")
+        await asyncio.to_thread(
+            store.finish_job,
+            job["id"],
+            status="failed",
+            error_message=f"Failed to start scan ({type(e).__name__}).",
+        )
+        return web.json_response({"error": "scan_start_failed", "job_id": job["id"]}, status=500)
+
     return web.json_response({"job": job}, status=202)
 
 
@@ -406,12 +520,38 @@ async def _on_shutdown(app: web.Application) -> None:
     await app[TASKS_KEY].cancel_all()
 
 
+def _make_static_handler(static_root: Path) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+    resolved_root = static_root.resolve()
+    index_file = resolved_root / "index.html"
+
+    async def _handle_static(request: web.Request) -> web.StreamResponse:
+        if _is_api_path(request.path):
+            return web.json_response({"error": "not_found"}, status=404)
+        rel = request.path.lstrip("/")
+        if rel:
+            candidate = (resolved_root / rel).resolve()
+            if candidate.is_relative_to(resolved_root) and candidate.is_file():
+                cache_control = "public, max-age=31536000, immutable" if rel.startswith("assets/") else "no-cache"
+                return web.FileResponse(candidate, headers={"Cache-Control": cache_control})
+            if rel.startswith("assets/"):
+                return web.Response(status=404, text="Not Found")
+        return web.FileResponse(
+            index_file,
+            headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
+        )
+
+    return _handle_static
+
+
 def create_app(
     base_dir: str | Path = ".",
     db_path: str | Path | None = None,
     auth_config: AuthConfig | None = None,
     allow_insecure_local: bool = False,
     scan_runner: Callable[[str], Awaitable[int]] | None = None,
+    static_dir: str | Path | None = None,
+    login_max_attempts: int = 5,
+    login_fail_delay: float = 0.5,
 ) -> web.Application:
     """Web API アプリケーションを構築する。認証未設定かつ allow_insecure_local=False の場合は失敗する。"""
     resolved_base = Path(base_dir).resolve()
@@ -423,6 +563,9 @@ def create_app(
 
     resolved_db = Path(db_path) if db_path is not None else resolved_base / "data" / "web_cheacker.db"
     store = SQLiteStateStore(resolved_db)
+    recovered = store.fail_interrupted_jobs()
+    if recovered:
+        logger.warning(f"Recovered {recovered} interrupted scan job(s) to failed state on startup.")
 
     async def default_runner(profile: str) -> int:
         return await _default_subprocess_runner(resolved_base, profile)
@@ -433,6 +576,10 @@ def create_app(
     app[AUTH_KEY] = resolved_auth
     app[RUNNER_KEY] = scan_runner if scan_runner is not None else default_runner
     app[TASKS_KEY] = _BackgroundTasks()
+    app[LOGIN_LIMITER_KEY] = _LoginRateLimiter(
+        max_attempts=login_max_attempts,
+        fail_delay_seconds=login_fail_delay,
+    )
     app.on_shutdown.append(_on_shutdown)
 
     app.add_routes(
@@ -454,12 +601,25 @@ def create_app(
             web.get("/api/logs/{filename}", _handle_get_log),
         ]
     )
+
+    resolved_static = (Path(static_dir) if static_dir is not None else resolved_base / "web" / "dist").resolve()
+    if resolved_static.is_dir() and (resolved_static / "index.html").is_file():
+        static_handler = _make_static_handler(resolved_static)
+        app.router.add_get("/{tail:.*}", static_handler)
+
     return app
 
 
 def _is_loopback_host(host: str) -> bool:
-    parsed = urlparse(f"http://{host}")
-    return host in ("127.0.0.1", "::1", "localhost") or parsed.hostname in ("127.0.0.1", "::1", "localhost")
+    cleaned = host.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    if cleaned.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
 
 
 def main(argv: list[str] | None = None) -> None:
