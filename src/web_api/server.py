@@ -161,6 +161,7 @@ def _strip_base_path(base_path: str, path: str) -> str:
     prefix = f"{base_path}/"
     if path.startswith(prefix):
         return path[len(base_path) :]
+    # プレフィックス不一致時も元パスを返し、/api/* 等が認証ミドルウェアでフェイルクローズになるよう維持する
     return path
 
 
@@ -746,12 +747,11 @@ async def _on_cleanup(app: web.Application) -> None:
 
 
 def _render_index_html_with_base_path(index_file: Path, base_path: str) -> str | None:
-    if not base_path:
-        return None
     raw_html = index_file.read_text(encoding="utf-8")
     if not _HEAD_TAG_RE.search(raw_html):
         return None
-    base_tags = f'<base href="{base_path}/" /><meta name="wcm-base-path" content="{base_path}" />'
+    href = f"{base_path}/" if base_path else "/"
+    base_tags = f'<base href="{href}" /><meta name="wcm-base-path" content="{base_path}" />'
     return _HEAD_TAG_RE.sub(lambda match: f"{match.group(0)}\n  {base_tags}", raw_html, count=1)
 
 

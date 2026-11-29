@@ -590,3 +590,12 @@ async def test_subpath_base_path_mounts_ui_api_and_relay_under_identifier(tmp_pa
             relay_res = await client.get("/web-checker/relay/rooms/prof-1/control?targetId=ui", headers=headers)
             assert relay_res.status == 200
             assert (await relay_res.json())["path"] == "/rooms/prof-1/control"
+
+    # ルート配信（base_path=""）でも深い SPA パスで相対アセット ./assets/... が壊れないよう <base href="/"> を付与する
+    root_app = create_app(base_dir=base, auth_config=auth, base_path="")
+    async with TestClient(TestServer(root_app)) as client:
+        deep_spa = await client.get("/scans/nested")
+        assert deep_spa.status == 200
+        deep_html = await deep_spa.text()
+        assert '<base href="/" />' in deep_html
+        assert '<meta name="wcm-base-path" content="" />' in deep_html
