@@ -1,0 +1,3 @@
+[submodule "libs/control-sync-ui"]
+	path = libs/control-sync-ui
+	url = https://github.com/xzyozi/control-sync-ui.git

@@ -89,6 +89,7 @@ exclude = [
     "__pycache__",
     "build",
     "dist",
+    "libs",
     "venv",
     ".venv",
     "mutants",
@@ -118,6 +119,7 @@ explicit_package_bases = true
 ignore_missing_imports = true
 exclude = [
     "build/",
+    "libs/",
     "venv/",
     "\\.venv/",
     "mutants/",
