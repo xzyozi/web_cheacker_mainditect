@@ -5,20 +5,21 @@ document_number: "WCM-DS-001"
 document_role: "normative"
 ssot_scope: "persistent_data"
 status: "draft"
-version: "0.5"
+version: "0.6"
 created_at: "2026-11-24"
-updated_at: "2026-11-26"
+updated_at: "2026-11-29"
 author: "xzyozi"
 owner: "xzyozi"
-purpose: "Web更新チェッカーが永続化・読込するファイルの構造、保存状態、原子置換、排他制御、設定の既定値を、現行実装から逆起こしして定義するため"
+purpose: "Web更新チェッカーが永続化・読込するファイルおよびSQLiteデータベースの構造、保存状態、原子置換、排他制御、設定の既定値を定義するため"
 related_documents:
   - "ドキュメントガバナンス（相対パス: ../README.md）"
   - "WCM-BD-001 基本設計書正本（相対パス: ./WCM-BD-001_基本設計書.md）"
   - "WCM-DD-001 詳細設計書正本（相対パス: ./WCM-DD-001_詳細設計書.md）"
+  - "ADR-003 Web管理画面の閉域公開方式・control-sync-ui連携・SQLite部分移行（相対パス: ../adr/ADR-003_web-ui-control-sync-and-sqlite.md）"
 ---
 
 # データ構造仕様書（Web更新チェッカー 永続化データ・設定・保存状態）
-**URL状態JSON、設定YAML、画像・ログ・抽出結果の配置と保存契約**
+**URL状態JSON、SQLiteデータベース、設定YAML、画像・ログ・抽出結果の配置と保存契約**
 
 ---
 
@@ -26,10 +27,10 @@ related_documents:
 
 ### 1.1 本書の目的と範囲
 
-本システムがディスクへ書き込む、またはディスクから読み込むデータの構造を定義する。モジュール間で受け渡すメモリ上のデータ（DTO）は WCM-DD-001 を正本とする。
+本システムがディスクへ書き込む、またはディスクから読み込むデータの構造を定義する。モジュール間で受け渡すメモリ上のデータ（DTO）および Web API の入出力表現は WCM-DD-001 を正本とする。
 
-- **対象範囲**: URL状態ファイル、通知設定、アプリ設定、画像、一時フォルダ、ドメイン別抽出結果、ログ、品質評価設定。
-- **対象外範囲**: データベース（使用しない）、環境変数（使用しない）、プロジェクト管理のためのファイル（`pyproject.toml`、`uv.lock` は環境・開発基盤の範囲）。
+- **対象範囲**: URL状態ファイル（`cheacker_url.json`）、SQLiteデータベース（`data/web_cheacker.db`: `urls`, `scan_jobs`, `relay_rooms`, `relay_events`, `relay_control_responses`, `relay_event_dedup`）、通知設定、アプリ設定、画像、一時フォルダ、ドメイン別抽出結果、ログ、品質評価設定。
+- **対象外範囲**: 認証用環境変数（`WCM_AUTH_*`、`WCM_TOKEN_SECRET`、`WCM_TOKEN_TTL_SECONDS` は実行時メモリ上のみで扱い永続化しない。仕様は WCM-BD-001 / WCM-DD-001）、プロジェクト管理のためのファイル（`pyproject.toml`、`uv.lock`、`web/package.json` 等は環境・開発基盤の範囲）、ブラウザ側 IndexedDB（`ops-ui-sync` はクライアント一時キャッシュ）。
 - **本書の正本範囲**: `persistent_data`。
 - **記述の基準**: 本書は現行実装の挙動を記述する。
 
@@ -37,40 +38,43 @@ related_documents:
 
 ```mermaid
 flowchart LR
-    subgraph Repo [リポジトリ管理下]
-        Sample[users/sample/*.sample]
-        Common[users/config.yaml 共通設定]
-        QConf[src/search_quality/config/*.json]
+    subgraph Repo ["リポジトリ管理下"]
+        Sample["users/sample/*.sample"]
+        Common["users/config.yaml 共通設定"]
+        QConf["src/search_quality/config/*.json"]
     end
 
-    subgraph Profile [ユーザープロファイル Git管理対象外]
-        Url[users/名前/cheacker_url.json]
-        Mail[users/名前/mail.yaml]
-        UConf[users/名前/config.yaml]
-        Imgs[users/名前/data/images/*.png]
-        Json[users/名前/json/ 作成のみ]
+    subgraph Profile ["ユーザープロファイル Git管理対象外"]
+        Url["users/名前/cheacker_url.json"]
+        Mail["users/名前/mail.yaml"]
+        UConf["users/名前/config.yaml"]
+        Imgs["users/名前/data/images/*.png"]
+        Json["users/名前/json/ 作成のみ"]
     end
 
-    subgraph Runtime [実行時生成 Git管理対象外]
-        Dom[data/ドメイン.json]
-        Temp[temp_image/*.png 一時]
-        Log[log/web-chk_日時.log]
+    subgraph Runtime ["実行時生成 Git管理対象外"]
+        DB[("data/web_cheacker.db<br/>SQLite WAL")]
+        Dom["data/ドメイン.json"]
+        Temp["temp_image/*.png 一時"]
+        Log["log/web-chk_日時.log"]
     end
 
     Sample -.->|コピーして実設定化| Url
     Sample -.->|コピーして実設定化| Mail
     Common -->|ユーザー専用が無い場合| UConf
+    Url <-->|双方向同期 / 原子置換| DB
 ```
 
 | 区分         | パス（カレントディレクトリ基準）                      | 生成・更新者                       | Git管理          | 書き込み契機                      |
 | :----------- | :---------------------------------------------------- | :--------------------------------- | :--------------- | :-------------------------------- |
-| URL状態      | `users/<名前>/cheacker_url.json`                      | `DataManager`（初期作成は `User`） | 対象外           | スキャン完了後と画像名反映後の2回 |
-| 通知設定     | `users/<名前>/mail.yaml`                              | 運用者が作成                       | 対象外           | 実行時は読み取りのみ              |
-| アプリ設定   | `users/<名前>/config.yaml` または `users/config.yaml` | 運用者が作成                       | 共通設定のみ対象 | 実行時は読み取りのみ              |
-| 永続画像     | `users/<名前>/data/images/*.png`                      | `save_screenshot`                  | 対象外           | 差分URLごと                       |
+| URL状態（JSON） | `users/<名前>/cheacker_url.json`                   | `DataManager`（初期作成は `User`） / `SQLiteStateStore` | 対象外 | スキャン完了後・画像名反映後の2回、および Web API URL 編集・スキャン起動直前 |
+| 状態・ジョブDB | `data/web_cheacker.db`                              | `SQLiteStateStore`                 | 対象外           | Web API 経由の URL 編集、スキャンジョブ開始/終了/起動時リカバリ、JSON 同期時 |
+| 通知設定     | `users/<名前>/mail.yaml`                              | 運用者が作成                       | 対象外           | 実行時は読み取りのみ（Web API からは一切読み書き・返却しない） |
+| アプリ設定   | `users/<名前>/config.yaml` または `users/config.yaml` | 運用者が作成 / Web API（プロファイル専用のみ更新） | 共通設定のみ対象 | 実行時は読み取りのみ。Web API `PUT` 時は一意一時ファイル＋`os.replace` で原子保存 |
+| 永続画像     | `users/<名前>/data/images/*.png`                      | `save_screenshot`                  | 対象外           | 差分URLごと（Web API から読み取り配信） |
 | メール用画像 | `temp_image/*.png`（設定値で変更可）                  | `save_screenshot`                  | 対象外           | 差分URLごと。実行前後に削除       |
 | 抽出結果     | `data/<ドメイン>.json`                                | `utils.file_handler.save_json`     | 対象外           | Fullスキャン成功ごと              |
-| ログ         | `log/web-chk_<YYYYMMDD_HHMMSS>.log`                   | `utils.setup_logger`               | 対象外           | 実行中                            |
+| ログ         | `log/web-chk_<YYYYMMDD_HHMMSS>.log`                   | `utils.setup_logger`               | 対象外           | 実行中（Web API から末尾読み取り） |
 | 品質評価設定 | `src/search_quality/config/*.json`                    | 開発者                             | 対象             | 実行時は読み取りのみ              |
 
 ---
@@ -130,30 +134,28 @@ JSON配列で、1要素が監視対象1URLに対応する。正本となる唯�
 - 雛形は `users/sample/mail.yaml.sample`。実ファイルは Git管理対象外。雛形にある `Settings.sendmail`（0/1）は、実装から参照されない。
 - ファイルが無い場合、起動に失敗する。内容が空（YAMLがnull）の場合は、メール送信を行わず警告のみ。
 - 文字コードの指定なしで読み込む（実行環境の既定に従う）。ASCII範囲の記述を推奨する。
+- **Web API 公開除外**: `mail.yaml` に含まれるメールアカウント・アプリパスワード等の認証情報は、Web API（`src/web_api/server.py`）の取得・更新・一覧対象から厳格に除外される（ADR-003）。
 
 ---
 
 ## 4. 書き込みの契約（原子置換・排他制御）
 
-対象は `cheacker_url.json` のみ。他のファイルは単純な上書きまたは新規作成であり、原子性は保証しない。
+原子置換の保証対象は `cheacker_url.json`、Web API 経由で保存する `users/<名前>/config.yaml`、および SQLite（`data/web_cheacker.db`）のトランザクション更新である。抽出結果 JSON（`data/<ドメイン>.json`）等の他ファイルは単純な上書きまたは新規作成であり、原子性は保証しない。
 
 ### 4.1 原子置換
 
-| 手順 | 内容                                                                            |
-| :--- | :------------------------------------------------------------------------------ |
-| 1    | ロックを取得する                                                                |
-| 2    | 全行の `run_code` を現在時刻にする                                              |
-| 3    | `<保存先>.tmp` に全体を書き出す（インデント4、日本語はエスケープしない、UTF-8） |
-| 4    | `os.replace` で保存先へ置換する                                                 |
+| 経路 | 対象ファイル | 手順・一時ファイル規則 | 失敗時の扱い |
+| :--- | :--- | :--- | :--- |
+| `DataManager.save_data`（CLI / スキャン本体） | `cheacker_url.json` | 1. スレッドロックを取得する<br>2. 全行の `run_code` を現在時刻にする<br>3. `<保存先>.tmp` へ全体を書出す（インデント4、UTF-8、`ensure_ascii=False`）<br>4. `os.replace` で保存先へ置換する | 既存ファイルは壊れない。`.tmp` は残り得るが次回保存時に上書きされる |
+| `atomic_write_text`（Web API / `SQLiteStateStore`） | `users/<名前>/config.yaml`、`cheacker_url.json`（`export_urls_to_json`） | 1. 親ディレクトリを確認・作成する<br>2. 対象と同一ディレクトリへ `tempfile.NamedTemporaryFile` で一意な一時ファイル（`.<ファイル名>.<ランダム>.tmp`、`delete=False`、UTF-8）を作成する<br>3. `os.replace` で対象ファイルへ置換する | 既存ファイルは壊れない。書き込み・置換の失敗時は `finally` で一時ファイルを `unlink(missing_ok=True)` で削除する |
 
-- 書き込み途中の中断では、既存の保存先は変更されない。`.tmp` は残り得るが、次回の保存時に上書きされる。
-- 保存は1回の実行で2回行う（スキャン直後、画像ファイル名の反映後）。1回目の後に失敗しても、スキャン結果は残る。
+- `DataManager.save_data` は 1 回のスキャン実行で 2 回呼ばれる（スキャン直後、画像ファイル名の反映後）。1 回目の後に失敗しても、スキャン結果は残る。
 
 ### 4.2 排他制御
 
-- スレッドロック（プロセス内）で、読み込みと保存を囲む。処理は単一スレッドの asyncio で動くため、現状ではこのロックが競合を防ぐ場面は無い。
-- プロセス間のロックは無い。同一ユーザープロファイルの二重起動では、後から保存した内容が先の保存内容を上書きする（更新が失われ得る）。同一ユーザーを同時に実行しない運用とする。
-- 同時実行されるURL処理（非同期タスク）は、メモリ上の表のそれぞれ別の行を更新する。
+- **CLI 単体実行（`DataManager`）**: スレッドロック（プロセス内）で読み込みと保存を囲む。処理は単一スレッドの asyncio で動くため、同一プロセス内の同時実行タスクはメモリ上の表の別行を更新する。ただし CLI 直接実行同士のプロセス間ロックは無いため、同一プロファイルを CLI で二重起動すると後勝ち上書きで更新が失われ得る。
+- **Web API / SQLite ストア（`SQLiteStateStore`）**: `data/web_cheacker.db` は WAL モード（`PRAGMA journal_mode=WAL`、`PRAGMA busy_timeout=5000`）で動作し、プロファイル単位の JSON 初回取込・再同期・スキャンジョブ重複検査は `BEGIN IMMEDIATE` トランザクションでプロセス間・接続間の排他を行う。さらに `scan_jobs` により同一プロファイルで `status IN ('queued', 'running')` のジョブが存在する場合は新規起動を拒否（`ScanAlreadyRunningError`）する。
+- Web API 管理下のスキャンと運用者による CLI 直接実行は同時に重ねない運用とする（詳細は 11.3 の双方向同期ルールを参照）。
 
 ### 4.3 読込失敗時の扱い
 
@@ -197,6 +199,8 @@ Fullスキャン成功のたびに、`DOMTreeSt.to_dict()` の結果をUTF-8の�
 | `screenshot.permanent_dir`     | 文字列 | （廃止・参照されない） | 現行の共通設定・READMEからは削除済み。旧設定ファイルに残っていても実装は参照せず、実際の保存先は `users/<名前>/data/images` 固定 |
 
 共通設定 `users/config.yaml`（リポジトリ管理）は、通知種別 `email`、エラー通知 無効、撮影 有効を設定している。
+
+Web API（`PUT /api/profiles/{profile}/config`）から更新できるのはプロファイル専用の `users/<名前>/config.yaml` のみであり、許可セクションは `scan`、`notification`、`screenshot` の 3 つに限定される。保存時は一意な一時ファイルと `os.replace`（`atomic_write_text`）により原子置換される。
 
 ---
 
@@ -245,20 +249,123 @@ Fullスキャン成功のたびに、`DOMTreeSt.to_dict()` の結果をUTF-8の�
 | 旧形式のレコード     | 列が不足していれば補う。旧版のCSV（`data/cheacker_url.csv`）は現行実装から参照されない |
 | 新規フィールドの追加 | 読み込み時に補う処理を追加し、雛形（`.sample`）を同時に更新する                        |
 | バージョン識別       | ファイルにスキーマのバージョンは持たない                                               |
+| JSON と SQLite の共存 | 初回 Web API アクセス時に `urls` テーブルが空なら `cheacker_url.json` から自動取込し、以後は双方向同期する。`cheacker_url.json` は継続して書き出されるため、Web API を停止すれば従来の CLI 単体運用へ即座に戻せる |
 
 ---
 
-## 11. 作成完了チェック
+## 11. SQLite データベース（`data/web_cheacker.db`）
+
+Web 管理画面・HTTP API における URL 監視状態、スキャンジョブ排他・履歴、および将来の `@csu/relay` 永続状態を管理する SQLite データベース。Git 管理対象外（`data/` 配下）。
+
+### 11.1 接続・PRAGMA 構成
+
+| 項目 | 設定値 | 目的 |
+| :--- | :--- | :--- |
+| ジャーナルモード | `PRAGMA journal_mode=WAL` | 読み取りと書き込みの並行性向上、WAL ファイルでの整合性確保 |
+| 外部キー制約 | `PRAGMA foreign_keys=ON` | 参照整合性の有効化 |
+| ロック待機タイムアウト | `timeout=5.0` / `PRAGMA busy_timeout=5000` | 同時アクセス時の 5 秒待機による一時的ビジー回避 |
+| トランザクション制御 | `isolation_level=None`（明示制御） | 排他が必要な操作で `BEGIN IMMEDIATE` 〜 `COMMIT` / `ROLLBACK` を明示実行 |
+
+### 11.2 テーブル・インデックス定義
+
+#### `urls` テーブル（監視対象URLおよびスキャン状態）
+
+| カラム名 | 型 | NULL | 既定値 | 制約・内容 |
+| :--- | :--- | :---: | :--- | :--- |
+| `id` | `INTEGER` | 不可 | 自動採番 | `PRIMARY KEY AUTOINCREMENT`。一覧取得時の並び順基準（`id ASC`） |
+| `profile` | `TEXT` | 不可 | - | ユーザープロファイル名。`UNIQUE(profile, url)` の一部 |
+| `url` | `TEXT` | 不可 | - | 監視対象URL（`http`/`https` 検証済み）。`UNIQUE(profile, url)` の一部 |
+| `run_code` | `TEXT` | 不可 | `''` | 最終保存時刻（ISO 8601 UTC） |
+| `result_vl` | `TEXT` | 不可 | `''` | メインコンテンツ `links` の SHA-256（16進64桁） |
+| `updated_datetime` | `TEXT` | 不可 | `''` | 最終状態更新時刻（ISO 8601 UTC） |
+| `full_scan_datetime` | `TEXT` | 不可 | `''` | 最終 Full スキャン成功時刻（ISO 8601 UTC） |
+| `css_selector_list` | `TEXT` | 不可 | `'[]'` | Quick スキャン用セレクタ配列を JSON 文字列として保存 |
+| `web_page_type` | `TEXT` | 不可 | `''` | `plane` / `page_changer` / `not_quickscan` / 空文字 |
+| `image_filename` | `TEXT` | 不可 | `''` | 永続スクリーンショット画像ファイル名（パスなし） |
+| `created_at` | `TEXT` | 不可 | - | DB レコード登録時刻（ISO 8601 UTC） |
+
+- インデックス: `idx_urls_profile`（`urls(profile)`）。
+
+#### `scan_jobs` テーブル（スキャンジョブ実行履歴・排他制御）
+
+| カラム名 | 型 | NULL | 既定値 | 制約・内容 |
+| :--- | :--- | :---: | :--- | :--- |
+| `id` | `TEXT` | 不可 | - | `PRIMARY KEY`。UUID v4 文字列 |
+| `profile` | `TEXT` | 不可 | - | 対象ユーザープロファイル名 |
+| `status` | `TEXT` | 不可 | - | `'queued'` / `'running'` / `'succeeded'` / `'failed'`（`queued`/`running` が排他・起動時リカバリ対象） |
+| `trigger_source` | `TEXT` | 不可 | - | 起動元識別子（Web API からは `'web'`） |
+| `started_at` | `TEXT` | 不可 | - | ジョブ開始時刻（ISO 8601 UTC） |
+| `finished_at` | `TEXT` | 不可 | `''` | ジョブ終了時刻（ISO 8601 UTC、実行中は空文字） |
+| `exit_code` | `INTEGER` | 可 | `NULL` | サブプロセス（`web-cheackerV3.py`）の終了コード |
+| `error_message` | `TEXT` | 不可 | `''` | 失敗・中断・リカバリ時のエラーメッセージ |
+| `summary_json` | `TEXT` | 不可 | `'{}'` | 完了サマリ JSON 文字列（例: `{"url_count": <件数>}`） |
+
+- インデックス: `idx_scan_jobs_profile_started`（`scan_jobs(profile, started_at DESC)`）。
+
+#### `relay_rooms` テーブル（`@csu/relay` `RelayStorePort` ルーム状態用）
+
+| カラム名 | 型 | NULL | 既定値 | 制約・内容 |
+| :--- | :--- | :---: | :--- | :--- |
+| `room_key` | `TEXT` | 不可 | - | `PRIMARY KEY`（`"<tenantId>\u0000<roomId>"`）。同期ルーム識別子 |
+| `state_json` | `TEXT` | 不可 | - | ルーム状態スナップショット JSON（`controlSeq`, `control`, `leaseExpiresAt`, `eventSeq`） |
+| `updated_at` | `TEXT` | 不可 | - | 最終更新時刻（ISO 8601 UTC） |
+
+#### `relay_events` テーブル（`@csu/relay` `RelayStorePort` イベント履歴用）
+
+| カラム名 | 型 | NULL | 既定値 | 制約・内容 |
+| :--- | :--- | :---: | :--- | :--- |
+| `id` | `INTEGER` | 不可 | 自動採番 | `PRIMARY KEY AUTOINCREMENT` |
+| `room_key` | `TEXT` | 不可 | - | 同期ルーム識別子。`UNIQUE(room_key, seq)` の一部 |
+| `seq` | `INTEGER` | 不可 | - | ルーム内イベント連番。`UNIQUE(room_key, seq)` の一部 |
+| `payload_json` | `TEXT` | 不可 | - | イベントペイロード JSON（`targetId`, `eventId`, `payload` 等） |
+| `created_at` | `TEXT` | 不可 | - | 記録時刻（ISO 8601 UTC） |
+
+#### `relay_control_responses` テーブル（制御更新の冪等応答キャッシュ用）
+
+| カラム名 | 型 | NULL | 既定値 | 制約・内容 |
+| :--- | :--- | :---: | :--- | :--- |
+| `room_key` | `TEXT` | 不可 | - | 複合主キー（`PRIMARY KEY (room_key, request_id)`） |
+| `request_id` | `TEXT` | 不可 | - | クライアント発行リクエスト識別子 |
+| `control_seq` | `INTEGER` | 不可 | - | 確定済み `controlSeq` |
+| `expires_at` | `INTEGER` | 不可 | - | キャッシュ有効期限（エポックミリ秒） |
+
+- インデックス: `idx_relay_control_responses_expires`（`relay_control_responses(expires_at)`）。
+
+#### `relay_event_dedup` テーブル（`(targetId, eventId)` 重複排除用）
+
+| カラム名 | 型 | NULL | 既定値 | 制約・内容 |
+| :--- | :--- | :---: | :--- | :--- |
+| `room_key` | `TEXT` | 不可 | - | 複合主キー（`PRIMARY KEY (room_key, target_id, event_id)`） |
+| `target_id` | `TEXT` | 不可 | - | 送信元ターゲット識別子 |
+| `event_id` | `TEXT` | 不可 | - | クライアントイベント識別子 |
+| `event_seq` | `INTEGER` | 不可 | - | 割当済み `seq`（重複再送時に同一値返却） |
+
+### 11.3 `users/<プロファイル>/cheacker_url.json` との双方向同期ルール
+
+既存の CLI（`src/web-cheackerV3.py`）は引き続き `users/<プロファイル>/cheacker_url.json` を直接読み書きするため、`SQLiteStateStore` は以下の契約で DB と JSON を双方向同期する。
+
+| 同期方向・契機 | 実行メソッド | 動作仕様・整合性保証 |
+| :--- | :--- | :--- |
+| **JSON → DB（初回自動取込）**<br>Web API での URL 取得/追加/削除・スキャン起動時 | `import_urls_from_json_if_empty` | `BEGIN IMMEDIATE` 内で `urls` の該当プロファイル件数が `0` 件のときのみ `cheacker_url.json` を読込、`INSERT OR IGNORE` で取り込む（既に 1 件以上ある場合はスキップ）。不正 URL 行は警告ログを出して除外する |
+| **DB → JSON（原子的書き出し）**<br>Web API での URL 追加・削除後、および Web スキャン起動直前 | `export_urls_to_json` | `urls` テーブルの該当プロファイル行（`id ASC`）を 2.1 と同一の 8 フィールド JSON 配列（`ensure_ascii=False`, `indent=4`）へ整形し、`atomic_write_text`（一意一時ファイル＋`os.replace`）で `cheacker_url.json` へ書き出す |
+| **JSON → DB（スキャン結果反映）**<br>Web API 起動のスキャンサブプロセス正常終了（`exit_code == 0`）直後 | `sync_urls_from_json` | `cheacker_url.json` を読み込み、`BEGIN IMMEDIATE` 内で該当プロファイルの `urls` 行を全削除した上で JSON の全レコードを再挿入する。JSON が欠損・不正等で読込不能（`None`）の場合は DB 側を削除せず現状維持する |
+
+- **CLI 直接実行時の注意**: Web API を経由せずに `src/web-cheackerV3.py` を直接実行した場合、`cheacker_url.json` のみが更新される。既に DB へ取込済みのプロファイルは `import_urls_from_json_if_empty` の対象外となるため、Web 管理画面から再度スキャンを実行するか再同期を行うことで最新状態が DB へ反映される。
+
+---
+
+## 12. 作成完了チェック
 
 - [x] 永続化されるファイルとその所有者・書き込み契機を記入した。
 - [x] URL状態の列定義、必須性、補正、状態分類を記入した。
 - [x] 原子置換と排他制御の契約、およびその限界を記入した。
 - [x] 設定の既定値とGit管理区分、機密情報の扱いを記入した。
+- [x] SQLite スキーマ（`urls`・`scan_jobs`・`relay_rooms`・`relay_events`）と双方向同期ルールを記入した。
 - [x] 具象ソースコードを掲載していない。
 
 ---
 
-## 12. 改訂履歴 (Change Log)
+## 13. 改訂履歴 (Change Log)
 
 | 版数    | 改訂日     | 変更者 | 変更内容・変更理由 (Why)                                                                                                                                  |
 | :------ | :--------- | :----- | :-------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -267,3 +374,4 @@ Fullスキャン成功のたびに、`DOMTreeSt.to_dict()` の結果をUTF-8の�
 | Rev.0.3 | 2026-11-24 | xzyozi | レビュー指摘に基づき、セレクタの保存条件、ロックの実態、ログの出力対象、画像ファイル名、`mail.yaml` の雛形キーを現状の動作に修正。対応の検討は #92 で管理 |
 | Rev.0.4 | 2026-11-26 | xzyozi | #99（#92 グループB）に基づき、`screenshot.permanent_dir` の廃止扱いとログ出力範囲の仕様を確定                                                              |
 | Rev.0.5 | 2026-11-26 | xzyozi | #98（#92 グループA）の不具合修正に伴い、`css_selector_list` のハッシュ未変化時更新と画像ファイル名の禁止文字サニタイズを反映                               |
+| Rev.0.6 | 2026-11-29 | xzyozi | #104（ADR-003）に伴い、SQLite（`data/web_cheacker.db`: `urls`・`scan_jobs`・`relay_rooms`・`relay_events`）のスキーマ、`cheacker_url.json` との双方向同期ルール、一意一時ファイル＋`os.replace` による原子置換、`mail.yaml` の Web API 非公開方針を追加 |
