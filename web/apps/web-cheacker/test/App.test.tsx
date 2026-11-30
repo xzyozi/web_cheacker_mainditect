@@ -176,4 +176,53 @@ describe("WebCheackerConsole", () => {
       meta.remove();
     }
   });
+
+  it("resolveApiBaseUrl は明示指定を優先し、空文字指定や空の meta はルート扱いにする", () => {
+    expect(resolveApiBaseUrl("")).toBe("");
+    expect(resolveApiBaseUrl("/ops///")).toBe("/ops");
+
+    const meta = document.createElement("meta");
+    meta.name = "wcm-base-path";
+    meta.content = "";
+    document.head.appendChild(meta);
+    try {
+      // サーバーがルート配信時に埋め込む content="" は空のベース URL になる
+      expect(resolveApiBaseUrl(undefined)).toBe("");
+
+      meta.content = "/web-checker";
+      // 空文字の明示指定（VITE_API_BASE_URL="" 相当）は未指定扱いで meta にフォールバックする
+      expect(resolveApiBaseUrl("")).toBe("/web-checker");
+      expect(resolveApiBaseUrl("/explicit/")).toBe("/explicit");
+    } finally {
+      meta.remove();
+    }
+  });
+
+  it("サブパス配信時もログイン API をサブパス配下へ送信する", async () => {
+    const meta = document.createElement("meta");
+    meta.name = "wcm-base-path";
+    meta.content = "/web-checker";
+    document.head.appendChild(meta);
+    const calledUrls: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calledUrls.push(url);
+      if (url.endsWith("/api/health")) {
+        return jsonRes({ status: "ok", auth_configured: true, relay_enabled: false });
+      }
+      return jsonRes({ error: "unauthorized" }, 401);
+    });
+    try {
+      const client = new OpsApiClient({
+        baseUrl: resolveApiBaseUrl(undefined),
+        tokenStore: createMemoryTokenStore(),
+        fetchImpl,
+      });
+      render(<WebCheackerConsole client={client} />);
+      await waitFor(() => expect(calledUrls.length).toBeGreaterThan(0));
+      expect(calledUrls.every((url) => url.startsWith("/web-checker/api/"))).toBe(true);
+    } finally {
+      meta.remove();
+    }
+  });
 });
