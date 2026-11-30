@@ -4,9 +4,9 @@ document_type: "environment_setup_procedure"
 document_role: "procedure"
 ssot_scope: "environment"
 status: "draft"
-version: "1.0"
+version: "1.1"
 created_at: "2026-11-29"
-updated_at: "2026-11-29"
+updated_at: "2026-12-01"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "任意のローカルWebアプリ・バックエンドAPIをTailscale閉域HTTPS配下にパス識別子付きで安全に公開し、汎用UIキット・同期リレー・常駐起動まで構築する汎用手順を定義するため"
@@ -218,15 +218,20 @@ tailscale serve --https=443 off
 * **シングルクォート必須の注意**: `pbkdf2_sha256$200000$...` には `$` が含まれます。`launchd` 等から `set -a; source server.env` のようにシェル経由で読み込む場合、値をクォートしていないと `$200000` や `$salt` がシェル変数として展開されてハッシュが破損しログインできなくなります。値は必ず **シングルクォート `'...'`** で囲んでください。
 
 ```sh
-# テンプレート例（パーミッションを本人のみに限定推奨）
-cat <<'EOF' > ~/.config/<app-name>/server.env
+# 作成直後から他ユーザーに読まれないよう umask 077 を先に適用して作成する
+(
+  umask 077
+  mkdir -p ~/.config/<app-name>
+  cat <<'EOF' > ~/.config/<app-name>/server.env
 <PREFIX>_AUTH_PASSWORD_HASH='pbkdf2_sha256$200000$<salt>$<hash>'
 <PREFIX>_AUTH_TOKEN='<long-random-static-token>'
 <PREFIX>_TOKEN_SECRET='<64-hex-secret-key>'
 <PREFIX>_BASE_PATH='/<app-id>'
 EOF
-chmod 600 ~/.config/<app-name>/server.env
+)
 ```
+
+*(※ 既存ファイルを上書きする場合のみ、念のため権限を絞る `chmod 600 ~/.config/<app-name>/server.env` を併用してください。)*
 
 ### 6.2 常駐化パターン
 
@@ -284,7 +289,19 @@ chmod 600 ~/.config/<app-name>/server.env
 
 ---
 
-## 8. 作成完了チェック
+## 8. 実機確認・検証範囲
+
+本手順書の記載内容のうち、検証済みの範囲とテンプレート記載（実機未検証）の範囲は次のとおりです。
+
+| 対象 | 検証状況 | 内容 |
+| :--- | :--- | :--- |
+| 文書形式・リンク・Mermaid 構文 | CI / ローカル検証済み | `python3 .github/scripts/validate_docs.py docs/setup`（エラー 0 件・警告 0 件）、および Mermaid CLI 検証 |
+| macOS / Android 導入・`tailscale serve --set-path` 疎通 | 実機確認済み | macOS arm64 でのスタンドアロン導入・Network Extension 許可・`exec` ラッパー・Node.js LTS 導入・Android 接続・`tailscale serve` HTTPS/SSE 疎通を確認 |
+| `launchd` `.plist` / `server.env` (`umask 077`)・Linux (`systemd`) | テンプレート記載（実機未検証） | シェル展開・権限リスクを踏まえた推奨構成例。実環境適用時に起動ログおよびログイン動作を確認すること |
+
+---
+
+## 9. 作成完了チェック
 
 - [x] `document_role`、`ssot_scope`、`status`、`owner` を Frontmatter へ設定した。
 - [x] 特定の1プロジェクト・1言語に依存しない汎用設計・環境構築手順として整理した。
@@ -294,8 +311,9 @@ chmod 600 ~/.config/<app-name>/server.env
 
 ---
 
-## 9. 改訂履歴 (Change Log)
+## 10. 改訂履歴 (Change Log)
 
 | 版数 | 改訂日 | 変更者 | 変更内容・変更理由 (Why) |
 | :--- | :--- | :--- | :--- |
 | Rev.1.0 | 2026-11-29 | xzyozi | Tailscale 閉域 HTTPS（パス識別子公開）・Node/汎用 UI 連携・秘密情報/常駐管理の汎用セットアップ手順書を新規作成 |
+| Rev.1.1 | 2026-12-01 | xzyozi | レビュー指摘に基づき `server.env` 作成時の `umask 077` 事前適用、PBKDF2 ハッシュのシングルクォート必須注記、`launchd`/`systemd` の挙動差、および実機確認範囲を追記 |
