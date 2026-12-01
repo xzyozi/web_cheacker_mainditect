@@ -249,7 +249,7 @@ flowchart TD
   - **Web UI ビルド（UI 同梱配信時）**: サブモジュール（`npm --prefix libs/control-sync-ui ci && npm --prefix libs/control-sync-ui run build`）を事前ビルドした上で、`npm --prefix web run build` により `web/dist/` を生成する（`aiohttp` が `web/dist/index.html` を検出して SPA を配信する）。
   - **Web API サーバー起動**: `PYTHONPATH=src python -m web_api.server --host 127.0.0.1 --port 8080`（既定ホスト `127.0.0.1`、ポート `8080`、ベースディレクトリ `.`）。閉域公開時は実行マシンをスリープさせない運用とし、`tailscale serve` 等でループバック上のサーバーを Tailnet へ公開する。
 - **必要な設定・環境変数**:
-  - **設定ファイル**: `users/<名前>/mail.yaml`（CLI/スキャン実行に必須。無いとスキャン起動時に失敗する）、`users/<名前>/config.yaml` または共通の `users/config.yaml`（任意）。
+  - **設定ファイル**: `users/<名前>/mail.yaml`（`notification.type=email` の場合に必須。`none` の場合は不要）、`users/<名前>/config.yaml` または共通の `users/config.yaml`（任意）。
   - **Web API 認証環境変数（`AuthConfig`）**: `WCM_AUTH_TOKEN`（静的 Bearer トークン）、`WCM_AUTH_PASSWORD`（平文ログインパスワード）または `WCM_AUTH_PASSWORD_HASH`（`pbkdf2_sha256$...` 形式のハッシュ推奨）の少なくとも1つが必須（未設定時は起動拒否。`--allow-insecure-local` はループバックホスト限定の開発時のみ許可）。再起動を跨いで署名付きトークンを維持する場合は `WCM_TOKEN_SECRET` を固定設定する（未設定時は起動ごとに乱数生成され、再起動で既発行トークンが失効する）。有効期限は `WCM_TOKEN_TTL_SECONDS`（既定 `86400` 秒、最小 `60` 秒）。
   - **UI 接続・同期設定（任意）**: ビルド時環境変数 `VITE_API_BASE_URL`（未指定時は同一オリジン）、`VITE_RELAY_URL`（`@csu/relay` 接続先。未指定時はリレー無効の API 直結モード）。
 - **品質目標・品質ゲート**: NFR-007 を参照。実行条件と合格基準は環境・開発基盤仕様書（未作成）を正本とする。

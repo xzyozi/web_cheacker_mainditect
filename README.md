@@ -92,7 +92,7 @@ pip install ".[quality]"
 3.  **ユーザープロファイルの設定:**
     - `users/`ディレクトリ内に新しいディレクトリを作成します (例: `users/my_profile`)。実プロファイルは `.gitignore` により Git 管理対象外になります。
     - 共通設定として `users/config.yaml` を利用できます。ユーザーごとに設定を上書きしたい場合のみ、`users/my_profile/config.yaml` を作成してください。
-    - `users/sample/` 内の `.sample` ファイルを新しいユーザーディレクトリへコピーし、`.sample` を外して実設定に書き換えます（`cheacker_url.json.sample` → `cheacker_url.json`、`mail.yaml.sample` → `mail.yaml`）。
+    - `users/sample/` 内の `.sample` ファイルを新しいユーザーディレクトリへコピーし、`.sample` を外して実設定に書き換えます（`cheacker_url.json.sample` → `cheacker_url.json`。メール通知を有効にする場合は `mail.yaml.sample` → `mail.yaml` も設定します）。
 
     **a) `cheacker_url.json`**
     このファイルには、チェックするURLのリストが含まれています。JSONオブジェクトの配列です。新しいURLの場合、`url`のみを提供すれば十分です。ファイルが無い場合は、空の状態から作成されます。
@@ -111,7 +111,7 @@ pip install ".[quality]"
       timeout_per_url: 60     # 各URLの処理時間監視の閾値秒数（超過時はログ・エラー記録のみ、途中中断なし）
 
     notification:
-      type: 'email'           # 'email' または 'none'
+      type: 'email'           # 'email' または 'none'。'none' の場合 mail.yaml は不要
       notify_on_error: true   # エラー発生時にメールを送信する
 
     screenshot:
@@ -122,7 +122,7 @@ pip install ".[quality]"
     ```
 
     **c) `mail.yaml`**
-    このファイルには、通知を送信するために使用されるメールアカウントの認証情報が含まれています。
+    メール通知を有効にする場合にだけ作成します。`notification.type` が `none` の場合、このファイルは不要です。通知を送信するためのメールアカウント認証情報を設定します。
     ```yaml
     gmail:
       receiver_mail: 'recipient@example.com'

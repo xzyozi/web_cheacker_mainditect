@@ -77,8 +77,10 @@ class User:
         util_str.ensure_dir(self.json_dir_path)
         util_str.ensure_dir(self.image_dir_path)
 
-        self.load_mail_settings()
         self.load_app_config()
+        self.yaml_file = None
+        if self.config.get("notification", {}).get("type", "none") == "email":
+            self.load_mail_settings()
 
     # mail settings
     def load_mail_settings(self):
