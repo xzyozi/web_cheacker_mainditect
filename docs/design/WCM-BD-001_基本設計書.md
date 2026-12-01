@@ -5,9 +5,9 @@ document_number: "WCM-BD-001"
 document_role: "normative"
 ssot_scope: "system_architecture"
 status: "draft"
-version: "0.7"
+version: "0.8"
 created_at: "2026-11-24"
-updated_at: "2026-11-29"
+updated_at: "2026-12-01"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Web更新チェッカーの目的・コンポーネント分離・責務境界・横断方針を、現行実装から逆起こしして明記し、改修時の設計のブレを防ぐため"
@@ -337,3 +337,4 @@ flowchart TD
 | Rev.0.5 | 2026-11-26 | xzyozi | #99（#92 グループB）に基づき、タイムアウト比較・ログ出力対象・補助ツールの robots.txt 例外・通知モジュール名・cheack.bat の記述を現行実装仕様として確定                                                    |
 | Rev.0.6 | 2026-11-26 | xzyozi | #89 に伴い、`make_tree` の重複 `networkidle` 待機解消（Full/Quick で `wait_for_load=False`）に合わせて待機時間最悪値を更新                                                                                 |
 | Rev.0.7 | 2026-11-29 | xzyozi | #104（ADR-003）に伴い、`cheacker_tool.html` の後継としての Web管理画面（`@ops-ui/kit`・`@wcm/web-cheacker`）・`aiohttp` Web API・フェイルクローズ Bearer 認証・Tailscale 閉域公開・`@csu/relay` 連携・SQLite 状態管理を全体構成・コンポーネント責務・運用前提・境界方針へ反映 |
+| Rev.0.8 | 2026-12-01 | xzyozi | #112 の `mail.yaml` 任意化（`notification.type` が `email` の場合のみ読込）に伴う設計書の改訂履歴を追記。あわせてメール通知の有効判定を `User.email_enabled` に集約し、`notification` が null など dict 以外でも起動時に落ちないよう変更                                      |

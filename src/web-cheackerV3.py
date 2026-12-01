@@ -79,8 +79,19 @@ class User:
 
         self.load_app_config()
         self.yaml_file = None
-        if self.config.get("notification", {}).get("type", "none") == "email":
+        if self.email_enabled:
             self.load_mail_settings()
+
+    @property
+    def notification_config(self) -> dict:
+        """`notification` セクションを返す。未設定・null・非dictの場合は空dict。"""
+        section = self.config.get("notification")
+        return section if isinstance(section, dict) else {}
+
+    @property
+    def email_enabled(self) -> bool:
+        """メール通知が有効（`notification.type == "email"`）か。"""
+        return self.notification_config.get("type", "none") == "email"
 
     # mail settings
     def load_mail_settings(self):
@@ -151,8 +162,7 @@ class NotificationManager:
 
         logger.info(f"Processing update notifications for {len(diff_urls)} URLs...")
 
-        notification_type = self.config.get("notification", {}).get("type", "none")
-        if notification_type != "email":
+        if not self.user.email_enabled:
             logger.info("Email notification is disabled in config. Skipping.")
             return
 
@@ -168,8 +178,7 @@ class NotificationManager:
 
         logger.info(f"Processing error notifications for {len(error_list)} errors...")
 
-        notification_config = self.config.get("notification", {})
-        if notification_config.get("type", "none") != "email" or not notification_config.get("notify_on_error", False):
+        if not self.user.email_enabled or not self.user.notification_config.get("notify_on_error", False):
             logger.info("Error notification via email is disabled in config. Skipping.")
             return
 

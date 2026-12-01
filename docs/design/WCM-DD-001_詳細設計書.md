@@ -5,9 +5,9 @@ document_number: "WCM-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "draft"
-version: "0.7"
+version: "0.8"
 created_at: "2026-11-24"
-updated_at: "2026-11-29"
+updated_at: "2026-12-01"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Web更新チェッカーの各モジュールの制御フロー、関数契約、DTO、状態遷移、エラー処理、機能テスト要件を、現行実装から逆起こしして定義するため"
@@ -651,3 +651,4 @@ stateDiagram-v2
 | Rev.0.5 | 2026-11-26 | xzyozi | #98（#92 グループA）の不具合修正に伴い、ハッシュ未変化時のメタデータ保存（`update_scan_metadata`）、ループ上限時のセレクタ候補、画像ファイル名サニタイズ、SMTP接続クローズの記述を更新 |
 | Rev.0.6 | 2026-11-26 | xzyozi | #89 に伴い、Full/Quick からの `make_tree` 呼び出し（`wait_for_load=False`・Quick は `include_children=False`・一括JS取得）を更新                                                           |
 | Rev.0.7 | 2026-11-29 | xzyozi | #104（ADR-003）に伴い、`sqlite_store`（F-014）・`web_api.auth`（F-015）・`web_api.server`（F-016）・`web/` UI ワークスペース（F-017）の詳細制御、REST API 契約、ジョブ状態遷移、機能テスト要件を追加 |
+| Rev.0.8 | 2026-12-01 | xzyozi | #112 の `mail.yaml` 任意化に伴う改訂履歴を追記。メール通知の有効判定を `User.email_enabled`（`User.notification_config` は dict 以外を空辞書として扱う）に集約し、`NotificationManager` もこれを参照するよう更新 |
