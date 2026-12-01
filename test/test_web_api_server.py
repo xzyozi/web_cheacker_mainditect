@@ -519,3 +519,226 @@ async def test_relay_reverse_proxy_auth_forwarding_and_unbuffered_sse(tmp_path):
         "requestId": "sse-1",
         "token": "tok-proxy",
     }
+
+
+@pytest.mark.asyncio
+async def test_subpath_base_path_mounts_ui_api_and_relay_under_identifier(tmp_path):
+    from aiohttp import web
+
+    base = _setup_workspace(tmp_path)
+    dist_dir = base / "web" / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text(
+        "<!DOCTYPE html><html><head><title>WCM</title></head><body>Web UI</body></html>",
+        encoding="utf-8",
+    )
+    (dist_dir / "assets" / "app.js").write_text("console.log('subpath');", encoding="utf-8")
+
+    upstream_app = web.Application()
+
+    async def upstream_control(request: web.Request) -> web.Response:
+        return web.json_response({"path": request.path, "controlSeq": 1, "control": {"holderId": None}})
+
+    upstream_app.router.add_get("/rooms/{room_id}/control", upstream_control)
+
+    auth = AuthConfig(static_token="tok-sub")
+    headers = {"Authorization": "Bearer tok-sub"}
+
+    with pytest.raises(ValueError, match="Invalid base_path"):
+        create_app(base_dir=base, auth_config=auth, base_path="/bad path")
+
+    async with TestServer(upstream_app) as upstream_server:
+        app = create_app(
+            base_dir=base,
+            auth_config=auth,
+            relay_upstream_url=f"http://127.0.0.1:{upstream_server.port}",
+            base_path="/web-checker/",
+        )
+        async with TestClient(TestServer(app)) as client:
+            # ルート / やプレフィックス無し API は別サービス領域のため 404
+            assert (await client.get("/")).status == 404
+            assert (await client.get("/api/health")).status == 404
+
+            # 末尾スラッシュなしは /web-checker/ へリダイレクト
+            redir = await client.get("/web-checker", allow_redirects=False)
+            assert redir.status == 302
+            assert redir.headers.get("Location") == "/web-checker/"
+
+            # /web-checker/ は <base> と <meta name="wcm-base-path"> を埋め込む
+            root_html = await client.get("/web-checker/")
+            assert root_html.status == 200
+            body_html = await root_html.text()
+            assert '<base href="/web-checker/" />' in body_html
+            assert '<meta name="wcm-base-path" content="/web-checker" />' in body_html
+
+            # サブパス配下の静的アセットと API と未存在 API
+            asset_res = await client.get("/web-checker/assets/app.js")
+            assert asset_res.status == 200
+            assert "subpath" in await asset_res.text()
+            assert asset_res.headers.get("Cache-Control") == "public, max-age=31536000, immutable"
+
+            health_res = await client.get("/web-checker/api/health")
+            assert health_res.status == 200
+            assert (await health_res.json())["relay_enabled"] is True
+
+            assert (await client.get("/web-checker/api/profiles")).status == 401
+            prof_res = await client.get("/web-checker/api/profiles", headers=headers)
+            assert prof_res.status == 200
+            assert (await prof_res.json())["profiles"] == ["jav"]
+
+            # サブパス配下の /relay プロキシもプレフィックス除去後に上流へ転送する
+            relay_res = await client.get("/web-checker/relay/rooms/prof-1/control?targetId=ui", headers=headers)
+            assert relay_res.status == 200
+            assert (await relay_res.json())["path"] == "/rooms/prof-1/control"
+
+    # ルート配信（base_path=""）でも深い SPA パスで相対アセット ./assets/... が壊れないよう <base href="/"> を付与する
+    root_app = create_app(base_dir=base, auth_config=auth, base_path="")
+    async with TestClient(TestServer(root_app)) as client:
+        deep_spa = await client.get("/scans/nested")
+        assert deep_spa.status == 200
+        deep_html = await deep_spa.text()
+        assert '<base href="/" />' in deep_html
+        assert '<meta name="wcm-base-path" content="" />' in deep_html
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, ""),
+        ("", ""),
+        ("   ", ""),
+        ("/", ""),
+        ("web-checker", "/web-checker"),
+        ("/web-checker/", "/web-checker"),
+        ("  /ops/web_checker-2/  ", "/ops/web_checker-2"),
+        ("a" * 64, "/" + "a" * 64),
+    ],
+)
+def test_normalize_base_path_accepts_valid_values(raw, expected):
+    from web_api.server import normalize_base_path
+
+    assert normalize_base_path(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["/bad path", "/..", "/a/../b", "/a//b", "/a.b", "/日本語", "/" + "a" * 65, "/a?b", "/a%2Fb"],
+)
+def test_normalize_base_path_rejects_invalid_values(raw):
+    from web_api.server import normalize_base_path
+
+    with pytest.raises(ValueError, match="Invalid base_path"):
+        normalize_base_path(raw)
+
+
+def test_base_path_env_fallback_and_explicit_override(tmp_path, monkeypatch):
+    from web_api.server import BASE_PATH_KEY
+
+    auth = AuthConfig(static_token="tok-env")
+    monkeypatch.setenv("WCM_BASE_PATH", "/from-env/")
+    assert create_app(base_dir=tmp_path, auth_config=auth)[BASE_PATH_KEY] == "/from-env"
+    # 明示指定（空文字＝ルート配信を含む）は環境変数より優先する
+    assert create_app(base_dir=tmp_path, auth_config=auth, base_path="")[BASE_PATH_KEY] == ""
+    assert create_app(base_dir=tmp_path, auth_config=auth, base_path="/explicit")[BASE_PATH_KEY] == "/explicit"
+
+    monkeypatch.setenv("WCM_BASE_PATH", "/bad path")
+    with pytest.raises(ValueError, match="Invalid base_path"):
+        create_app(base_dir=tmp_path, auth_config=auth)
+
+
+def test_main_passes_base_path_option_to_app(tmp_path, monkeypatch):
+    from web_api import server
+
+    captured: dict[str, object] = {}
+
+    def fake_run_app(app, host, port):
+        captured.update(base_path=app[server.BASE_PATH_KEY], host=host, port=port)
+
+    monkeypatch.delenv("WCM_BASE_PATH", raising=False)
+    monkeypatch.setattr(server.web, "run_app", fake_run_app)
+    server.main(
+        ["--base-dir", str(tmp_path), "--allow-insecure-local", "--port", "18080", "--base-path", "/web-checker/"]
+    )
+    assert captured == {"base_path": "/web-checker", "host": "127.0.0.1", "port": 18080}
+
+    monkeypatch.setenv("WCM_BASE_PATH", "/from-env")
+    server.main(["--base-dir", str(tmp_path), "--allow-insecure-local"])
+    assert captured["base_path"] == "/from-env"
+
+
+@pytest.mark.asyncio
+async def test_subpath_auth_fail_closed_and_prefix_isolation(tmp_path):
+    base = _setup_workspace(tmp_path)
+    dist_dir = base / "web" / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text(
+        "<!DOCTYPE html><html><head><title>WCM</title></head><body>Web UI</body></html>",
+        encoding="utf-8",
+    )
+
+    upstream_app = web.Application()
+    upstream_seen: list[dict[str, object]] = []
+
+    async def upstream_notifications(request: web.Request) -> web.Response:
+        upstream_seen.append({"path": request.path, "auth": request.headers.get("Authorization")})
+        return web.json_response({"ok": True})
+
+    upstream_app.router.add_get("/rooms/{room_id}/notifications", upstream_notifications)
+
+    auth = AuthConfig(static_token="tok-sub")
+    headers = {"Authorization": "Bearer tok-sub"}
+
+    async with TestServer(upstream_app) as upstream_server:
+        app = create_app(
+            base_dir=base,
+            auth_config=auth,
+            relay_upstream_url=f"http://127.0.0.1:{upstream_server.port}",
+            base_path="/web-checker",
+        )
+        async with TestClient(TestServer(app)) as client:
+            # サブパス配下の未定義 API も認証必須（フェイルクローズ）、認証後は JSON 404
+            assert (await client.get("/web-checker/api/unknown")).status == 401
+            unknown = await client.get("/web-checker/api/unknown", headers=headers)
+            assert unknown.status == 404
+            assert await unknown.json() == {"error": "not_found"}
+
+            # 書き込み系 API もサブパス配下で認証必須
+            add_res = await client.post("/web-checker/api/profiles/jav/urls", json={"url": "https://example.com/x"})
+            assert add_res.status == 401
+
+            # 識別子が前方一致するだけの別パスやプレフィックス無しの relay は配信しない
+            assert (await client.get("/web-checkerX/api/profiles", headers=headers)).status == 404
+            assert (await client.get("/web-checkerX/")).status == 404
+            assert (await client.get("/relay/rooms/r1/notifications", headers=headers)).status == 404
+
+            # 存在しないアセットは index.html にフォールバックしない
+            assert (await client.get("/web-checker/assets/missing.js")).status == 404
+
+            # SPA の深いパスは index.html を返し、サブパスの <base> を埋め込む
+            deep = await client.get("/web-checker/scans/nested")
+            assert deep.status == 200
+            assert '<base href="/web-checker/" />' in await deep.text()
+            assert deep.headers.get("Cache-Control") == "no-cache"
+
+            # SSE 通知はサブパス配下でも ?token= による認証を受け付け、トークン無しは拒否する
+            assert (await client.get("/web-checker/relay/rooms/r1/notifications")).status == 401
+            assert (await client.get("/web-checker/relay/rooms/r1/notifications?token=wrong")).status == 401
+            sse_res = await client.get("/web-checker/relay/rooms/r1/notifications?token=tok-sub")
+            assert sse_res.status == 200
+            assert upstream_seen[-1]["path"] == "/rooms/r1/notifications"
+
+
+@pytest.mark.asyncio
+async def test_index_without_head_tag_is_served_unmodified(tmp_path):
+    base = _setup_workspace(tmp_path)
+    dist_dir = base / "web" / "dist"
+    dist_dir.mkdir(parents=True)
+    raw_html = "<html><body>No head</body></html>"
+    (dist_dir / "index.html").write_text(raw_html, encoding="utf-8")
+
+    app = create_app(base_dir=base, auth_config=AuthConfig(static_token="tok"), base_path="/web-checker")
+    async with TestClient(TestServer(app)) as client:
+        res = await client.get("/web-checker/")
+        assert res.status == 200
+        assert await res.text() == raw_html
+        assert res.headers.get("Cache-Control") == "no-cache"
