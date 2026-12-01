@@ -94,6 +94,9 @@ def test_remove_encoded_chars_strips_percent_escapes(mod):
 
 def _manager(mod, config):
     user = SimpleNamespace(config=config, send_resultmail=MagicMock())
+    # User のプロパティ実装をそのまま使い、通知可否の判定ロジックを実物と一致させる
+    user.notification_config = mod.User.notification_config.fget(user)
+    user.email_enabled = mod.User.email_enabled.fget(user)
     return mod.NotificationManager(user), user
 
 

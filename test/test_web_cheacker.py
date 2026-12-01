@@ -73,6 +73,37 @@ def _setup_workspace(tmp_path: Path, temp_dir: Path) -> None:
     )
 
 
+def test_user_skips_mail_settings_when_email_notifications_are_disabled(
+    tmp_path: Path, monkeypatch, web_checker_module
+):
+    monkeypatch.chdir(tmp_path)
+    user_dir = tmp_path / "users" / "jav"
+    user_dir.mkdir(parents=True)
+    (user_dir / "config.yaml").write_text(
+        yaml.safe_dump({"notification": {"type": "none"}}),
+        encoding="utf-8",
+    )
+
+    user = web_checker_module.User("jav")
+
+    assert user.yaml_file is None
+
+
+def test_user_requires_mail_settings_when_email_notifications_are_enabled(
+    tmp_path: Path, monkeypatch, web_checker_module
+):
+    monkeypatch.chdir(tmp_path)
+    user_dir = tmp_path / "users" / "jav"
+    user_dir.mkdir(parents=True)
+    (user_dir / "config.yaml").write_text(
+        yaml.safe_dump({"notification": {"type": "email"}}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(FileNotFoundError, match="mail.yaml"):
+        web_checker_module.User("jav")
+
+
 def _mock_playwright(monkeypatch, web_checker_module):
     """`async_playwright()` を実ブラウザを起動しないモックへ差し替える。"""
     mock_browser = AsyncMock()

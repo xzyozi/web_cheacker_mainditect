@@ -1,0 +1,796 @@
+"""SQLite ベースの状態・スキャンジョブ永続化ストア（#104）。"""
+
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import datetime, timezone
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+from typing import Any
+from urllib.parse import urlparse
+import uuid
+
+logger = logging.getLogger(__name__)
+
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS urls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile TEXT NOT NULL,
+    url TEXT NOT NULL,
+    run_code TEXT NOT NULL DEFAULT '',
+    result_vl TEXT NOT NULL DEFAULT '',
+    updated_datetime TEXT NOT NULL DEFAULT '',
+    full_scan_datetime TEXT NOT NULL DEFAULT '',
+    css_selector_list TEXT NOT NULL DEFAULT '[]',
+    web_page_type TEXT NOT NULL DEFAULT '',
+    image_filename TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(profile, url)
+);
+
+CREATE INDEX IF NOT EXISTS idx_urls_profile ON urls (profile);
+
+CREATE TABLE IF NOT EXISTS scan_jobs (
+    id TEXT PRIMARY KEY,
+    profile TEXT NOT NULL,
+    status TEXT NOT NULL,
+    trigger_source TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL DEFAULT '',
+    exit_code INTEGER,
+    error_message TEXT NOT NULL DEFAULT '',
+    summary_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_scan_jobs_profile_started
+    ON scan_jobs (profile, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS relay_rooms (
+    room_key TEXT PRIMARY KEY,
+    state_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS relay_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_key TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(room_key, seq)
+);
+
+CREATE TABLE IF NOT EXISTS relay_control_responses (
+    room_key TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    control_seq INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (room_key, request_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_relay_control_responses_expires
+    ON relay_control_responses (expires_at);
+
+CREATE TABLE IF NOT EXISTS relay_event_dedup (
+    room_key TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    event_seq INTEGER NOT NULL,
+    PRIMARY KEY (room_key, target_id, event_id)
+);
+"""
+
+
+class InvalidUrlError(ValueError):
+    """監視対象 URL の形式が不正な場合に送出される。"""
+
+
+class DuplicateUrlError(ValueError):
+    """同一プロファイルに既に同じ URL が登録されている場合に送出される。"""
+
+
+class ScanAlreadyRunningError(RuntimeError):
+    """同一プロファイルでスキャンジョブが既に実行中の場合に送出される。"""
+
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        super().__init__(f"Scan job '{job_id}' is already running for this profile.")
+
+
+def atomic_write_text(target: Path, content: str, encoding: str = "utf-8") -> None:
+    """一時ファイルを同一ディレクトリに作成し、原子的置換でテキストを書き込む。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding=encoding,
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def validate_http_url(url: str) -> str:
+    """http/https スキームで制御文字を含まない URL であることを検証する。"""
+    if not isinstance(url, str):
+        raise InvalidUrlError("URL must be a string.")
+    cleaned = url.strip()
+    if not cleaned or _CONTROL_CHAR_RE.search(cleaned):
+        raise InvalidUrlError("URL must not be empty or contain control characters.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise InvalidUrlError("URL must use http or https scheme with a valid host.")
+    return cleaned
+
+
+def _parse_selector_list(raw_value: Any) -> list[str]:
+    if isinstance(raw_value, list):
+        return [str(x) for x in raw_value if isinstance(x, str)]
+    if isinstance(raw_value, str):
+        try:
+            loaded = json.loads(raw_value)
+            if isinstance(loaded, list):
+                return [str(x) for x in loaded if isinstance(x, str)]
+        except ValueError:
+            return []
+    return []
+
+
+def _normalize_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "profile": row["profile"],
+        "url": row["url"],
+        "run_code": row["run_code"],
+        "result_vl": row["result_vl"],
+        "updated_datetime": row["updated_datetime"],
+        "full_scan_datetime": row["full_scan_datetime"],
+        "css_selector_list": _parse_selector_list(row["css_selector_list"]),
+        "web_page_type": row["web_page_type"],
+        "image_filename": row["image_filename"],
+        "created_at": row["created_at"],
+    }
+
+
+def _normalize_job(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        summary = json.loads(row["summary_json"]) if row["summary_json"] else {}
+    except ValueError:
+        summary = {}
+    return {
+        "id": row["id"],
+        "profile": row["profile"],
+        "status": row["status"],
+        "trigger_source": row["trigger_source"],
+        "started_at": row["started_at"],
+        "finished_at": row["finished_at"],
+        "exit_code": row["exit_code"],
+        "error_message": row["error_message"],
+        "summary": summary if isinstance(summary, dict) else {},
+    }
+
+
+def _require_non_empty_str(value: Any, field: str, *, forbid_nul: bool = False) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field} must be a non-empty string.")
+    if forbid_nul and "\x00" in value:
+        raise ValueError(f"{field} must not contain NUL bytes.")
+    return value
+
+
+def _require_int(value: Any, field: str, *, min_value: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{field} must be an integer.")
+    if min_value is not None and value < min_value:
+        raise ValueError(f"{field} must be >= {min_value}.")
+    return value
+
+
+def _require_optional_int(value: Any, field: str) -> int | None:
+    if value is None:
+        return None
+    return _require_int(value, field)
+
+
+def _require_optional_str(value: Any, field: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a string or null.")
+    return value
+
+
+def _normalize_relay_room_key(tenant_id: str | None, room_id: str) -> tuple[str | None, str, str]:
+    clean_room = _require_non_empty_str(room_id, "roomId", forbid_nul=True)
+    if tenant_id is None or tenant_id == "":
+        clean_tenant: str | None = None
+    else:
+        clean_tenant = _require_non_empty_str(tenant_id, "tenantId", forbid_nul=True)
+    return clean_tenant, clean_room, f"{clean_tenant or ''}\u0000{clean_room}"
+
+
+def _extract_room_key(room: Any) -> tuple[str | None, str, str]:
+    if not isinstance(room, dict):
+        raise ValueError("room must be an object.")
+    tenant_raw = room.get("tenantId")
+    if tenant_raw is not None and not isinstance(tenant_raw, str):
+        raise ValueError("tenantId must be a string or null.")
+    return _normalize_relay_room_key(tenant_raw, room.get("roomId", ""))
+
+
+def _validate_control_state(control: Any) -> dict[str, Any]:
+    if not isinstance(control, dict):
+        raise ValueError("nextControl must be an object.")
+    send_filter = control.get("sendFilter")
+    if not isinstance(send_filter, dict) or send_filter.get("mode") not in ("ALL", "NONE", "TYPES"):
+        raise ValueError("nextControl.sendFilter is invalid.")
+    holder_id = _require_optional_str(control.get("holderId"), "nextControl.holderId")
+    normalized_filter: dict[str, Any] = {"mode": send_filter["mode"]}
+    for list_key in ("types", "targetIds"):
+        if list_key in send_filter and send_filter[list_key] is not None:
+            raw_list = send_filter[list_key]
+            if not isinstance(raw_list, list) or not all(isinstance(x, str) for x in raw_list):
+                raise ValueError(f"nextControl.sendFilter.{list_key} must be an array of strings.")
+            normalized_filter[list_key] = list(raw_list)
+    return {"sendFilter": normalized_filter, "holderId": holder_id}
+
+
+def _persisted_room_state(state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "controlSeq": state["controlSeq"],
+        "control": state["control"],
+        "leaseExpiresAt": state["leaseExpiresAt"],
+        "eventSeq": state["eventSeq"],
+    }
+
+
+def _room_key_dict(room_key: str, state: dict[str, Any]) -> dict[str, Any]:
+    room_id = state.get("roomId")
+    tenant_id = state.get("tenantId")
+    if not isinstance(room_id, str) or not room_id:
+        raw_tenant, raw_room = room_key.split("\x00", 1)
+        tenant_id = raw_tenant or None
+        room_id = raw_room
+    result: dict[str, Any] = {"roomId": room_id}
+    if isinstance(tenant_id, str) and tenant_id:
+        result["tenantId"] = tenant_id
+    return result
+
+
+class SQLiteStateStore:
+    """URL 状態一覧・スキャンジョブ履歴を管理する SQLite ストア。"""
+
+    def __init__(self, db_path: str | Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(SCHEMA_SQL)
+
+    def _insert_url_row(
+        self,
+        conn: sqlite3.Connection,
+        profile: str,
+        item: dict[str, Any],
+        now: str,
+    ) -> bool:
+        raw_url = item.get("url", "")
+        try:
+            url = validate_http_url(raw_url)
+        except InvalidUrlError:
+            logger.warning(f"Skipping invalid URL in profile '{profile}': {raw_url!r}")
+            return False
+
+        selectors = _parse_selector_list(item.get("css_selector_list"))
+        cursor = conn.execute(
+            """
+            INSERT OR IGNORE INTO urls (
+                profile, url, run_code, result_vl, updated_datetime,
+                full_scan_datetime, css_selector_list, web_page_type,
+                image_filename, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                profile,
+                url,
+                str(item.get("run_code") or ""),
+                str(item.get("result_vl") or ""),
+                str(item.get("updated_datetime") or ""),
+                str(item.get("full_scan_datetime") or ""),
+                json.dumps(selectors, ensure_ascii=False),
+                str(item.get("web_page_type") or ""),
+                str(item.get("image_filename") or ""),
+                now,
+            ),
+        )
+        return cursor.rowcount > 0
+
+    @staticmethod
+    def _read_json_records(json_path: Path) -> list[dict[str, Any]] | None:
+        if not json_path.is_file():
+            return None
+        try:
+            raw_text = json_path.read_text(encoding="utf-8").strip()
+            if not raw_text:
+                return []
+            loaded = json.loads(raw_text)
+        except (OSError, UnicodeDecodeError, ValueError) as e:
+            logger.warning(f"Could not read JSON file '{json_path}': {e}")
+            return None
+        if not isinstance(loaded, list):
+            return None
+        return [item for item in loaded if isinstance(item, dict)]
+
+    def import_urls_from_json_if_empty(self, profile: str, json_path: str | Path) -> int:
+        """対象プロファイルのレコードが DB に無い場合のみ既存 cheacker_url.json を取り込む。"""
+        path = Path(json_path)
+        records = self._read_json_records(path)
+        if not records:
+            return 0
+
+        now = _utc_now_iso()
+        inserted = 0
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = conn.execute("SELECT COUNT(*) FROM urls WHERE profile = ?", (profile,)).fetchone()[0]
+                if existing > 0:
+                    conn.execute("COMMIT")
+                    return 0
+                for item in records:
+                    if self._insert_url_row(conn, profile, item, now):
+                        inserted += 1
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return inserted
+
+    def sync_urls_from_json(self, profile: str, json_path: str | Path) -> list[dict[str, Any]]:
+        """CLI スキャン完了後の cheacker_url.json で DB の該当プロファイル状態を同期する。"""
+        records = self._read_json_records(Path(json_path))
+        if records is None:
+            return self.list_urls(profile)
+
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute("DELETE FROM urls WHERE profile = ?", (profile,))
+                for item in records:
+                    self._insert_url_row(conn, profile, item, now)
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return self.list_urls(profile)
+
+    def export_urls_to_json(self, profile: str, json_path: str | Path) -> None:
+        """DB の該当プロファイル一覧を既存の cheacker_url.json 形式へ原子的に書き出す。"""
+        target = Path(json_path)
+        rows = self.list_urls(profile)
+        payload = [
+            {
+                "url": r["url"],
+                "run_code": r["run_code"],
+                "result_vl": r["result_vl"],
+                "updated_datetime": r["updated_datetime"],
+                "full_scan_datetime": r["full_scan_datetime"],
+                "css_selector_list": r["css_selector_list"],
+                "web_page_type": r["web_page_type"],
+                "image_filename": r["image_filename"],
+            }
+            for r in rows
+        ]
+        atomic_write_text(target, json.dumps(payload, ensure_ascii=False, indent=4))
+
+    def list_urls(self, profile: str) -> list[dict[str, Any]]:
+        """指定プロファイルの監視 URL 一覧を登録順で返す。"""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM urls WHERE profile = ? ORDER BY id ASC", (profile,)).fetchall()
+        return [_normalize_row(row) for row in rows]
+
+    def add_url(self, profile: str, url: str) -> dict[str, Any]:
+        """指定プロファイルに新しい監視 URL を追加する。"""
+        valid_url = validate_http_url(url)
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            try:
+                cursor = conn.execute(
+                    "INSERT INTO urls (profile, url, created_at) VALUES (?, ?, ?)",
+                    (profile, valid_url, now),
+                )
+            except sqlite3.IntegrityError as e:
+                raise DuplicateUrlError(f"URL already registered for profile '{profile}': {valid_url}") from e
+            row = conn.execute("SELECT * FROM urls WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        assert row is not None
+        return _normalize_row(row)
+
+    def delete_url(self, profile: str, url: str) -> bool:
+        """指定プロファイルから指定 URL を削除する。存在した場合 True を返す。"""
+        with self._connect() as conn:
+            cursor = conn.execute("DELETE FROM urls WHERE profile = ? AND url = ?", (profile, url))
+        return cursor.rowcount > 0
+
+    def try_create_running_job(self, profile: str, trigger_source: str = "web") -> dict[str, Any]:
+        """同一プロファイルで実行中ジョブが無いことを検査した上で新しい実行ジョブを登録する。"""
+        job_id = str(uuid.uuid4())
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                active = conn.execute(
+                    "SELECT id FROM scan_jobs WHERE profile = ? AND status IN ('queued', 'running') LIMIT 1",
+                    (profile,),
+                ).fetchone()
+                if active is not None:
+                    raise ScanAlreadyRunningError(str(active["id"]))
+
+                conn.execute(
+                    """
+                    INSERT INTO scan_jobs (id, profile, status, trigger_source, started_at)
+                    VALUES (?, ?, 'running', ?, ?)
+                    """,
+                    (job_id, profile, trigger_source, now),
+                )
+                row = conn.execute("SELECT * FROM scan_jobs WHERE id = ?", (job_id,)).fetchone()
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        assert row is not None
+        return _normalize_job(row)
+
+    def fail_interrupted_jobs(
+        self,
+        reason: str = "Scan job interrupted by server restart or unexpected termination.",
+    ) -> int:
+        """起動時リカバリとして未終了（queued / running）のジョブを failed へ更新する。"""
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE scan_jobs
+                SET status = 'failed', finished_at = ?, error_message = ?
+                WHERE status IN ('queued', 'running')
+                """,
+                (now, reason),
+            )
+        return cursor.rowcount
+
+    def finish_job(
+        self,
+        job_id: str,
+        status: str,
+        exit_code: int | None = None,
+        error_message: str = "",
+        summary: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """実行中ジョブを終了状態へ更新する。"""
+        if status not in ("succeeded", "failed"):
+            raise ValueError(f"Invalid finished job status: {status}")
+        now = _utc_now_iso()
+        summary_json = json.dumps(summary or {}, ensure_ascii=False)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE scan_jobs
+                SET status = ?, finished_at = ?, exit_code = ?, error_message = ?, summary_json = ?
+                WHERE id = ?
+                """,
+                (status, now, exit_code, error_message, summary_json, job_id),
+            )
+            row = conn.execute("SELECT * FROM scan_jobs WHERE id = ?", (job_id,)).fetchone()
+        return _normalize_job(row) if row is not None else None
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        """ジョブ ID からジョブ情報を返す。"""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM scan_jobs WHERE id = ?", (job_id,)).fetchone()
+        return _normalize_job(row) if row is not None else None
+
+    def list_jobs(self, profile: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        """実行履歴を新しい順に返す。"""
+        bounded = max(1, min(limit, 100))
+        with self._connect() as conn:
+            if profile is not None:
+                rows = conn.execute(
+                    "SELECT * FROM scan_jobs WHERE profile = ? ORDER BY started_at DESC LIMIT ?",
+                    (profile, bounded),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM scan_jobs ORDER BY started_at DESC LIMIT ?",
+                    (bounded,),
+                ).fetchall()
+        return [_normalize_job(row) for row in rows]
+
+    def relay_create_room(self, tenant_id: str | None, room_id: str) -> None:
+        """@csu/relay の Room を作成する（既存時は何もしない）。"""
+        clean_tenant, clean_room, room_key = _normalize_relay_room_key(tenant_id, room_id)
+        now_iso = _utc_now_iso()
+        initial_state = {
+            "tenantId": clean_tenant,
+            "roomId": clean_room,
+            "controlSeq": 0,
+            "control": {"sendFilter": {"mode": "NONE"}, "holderId": None},
+            "leaseExpiresAt": None,
+            "eventSeq": 0,
+        }
+        state_json = json.dumps(initial_state, ensure_ascii=False, separators=(",", ":"))
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "INSERT OR IGNORE INTO relay_rooms (room_key, state_json, updated_at) VALUES (?, ?, ?)",
+                    (room_key, state_json, now_iso),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def relay_get_room(self, tenant_id: str | None, room_id: str) -> dict[str, Any] | None:
+        """@csu/relay の Room 状態スナップショットを返す。未作成時は None。"""
+        _, _, room_key = _normalize_relay_room_key(tenant_id, room_id)
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT state_json FROM relay_rooms WHERE room_key = ?", (room_key,)).fetchone()
+        if row is None:
+            return None
+        return _persisted_room_state(json.loads(row["state_json"]))
+
+    def relay_get_control_response(
+        self,
+        tenant_id: str | None,
+        room_id: str,
+        request_id: str,
+        now: int,
+    ) -> int | None:
+        """冪等リクエスト ID に対応する確定済み controlSeq を返す（期限切れは削除）。"""
+        _, _, room_key = _normalize_relay_room_key(tenant_id, room_id)
+        clean_request_id = _require_non_empty_str(request_id, "requestId")
+        now_ms = _require_int(now, "now")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                room_exists = conn.execute("SELECT 1 FROM relay_rooms WHERE room_key = ?", (room_key,)).fetchone()
+                if room_exists is None:
+                    conn.execute("COMMIT")
+                    return None
+                conn.execute(
+                    "DELETE FROM relay_control_responses WHERE room_key = ? AND expires_at <= ?",
+                    (room_key, now_ms),
+                )
+                row = conn.execute(
+                    "SELECT control_seq FROM relay_control_responses WHERE room_key = ? AND request_id = ?",
+                    (room_key, clean_request_id),
+                ).fetchone()
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return int(row["control_seq"]) if row is not None else None
+
+    def relay_commit_control(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """CAS 検査（controlSeq / holderId / leaseExpiresAt）付きで制御状態と冪等応答を原子的に確定する。"""
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be an object.")
+        _, _, room_key = _extract_room_key(payload.get("room"))
+        expected_control_seq = _require_int(payload.get("expectedControlSeq"), "expectedControlSeq", min_value=0)
+        expected_holder_id = _require_optional_str(payload.get("expectedHolderId"), "expectedHolderId")
+        expected_lease_expires_at = _require_optional_int(
+            payload.get("expectedLeaseExpiresAt"), "expectedLeaseExpiresAt"
+        )
+        next_control_seq = _require_int(payload.get("nextControlSeq"), "nextControlSeq", min_value=0)
+        next_control = _validate_control_state(payload.get("nextControl"))
+        next_lease_expires_at = _require_optional_int(payload.get("nextLeaseExpiresAt"), "nextLeaseExpiresAt")
+        now_ms = _require_int(payload.get("now"), "now")
+
+        idempotency = payload.get("idempotency")
+        idem_req_id: str | None = None
+        idem_expires_at: int | None = None
+        if idempotency is not None:
+            if not isinstance(idempotency, dict):
+                raise ValueError("idempotency must be an object.")
+            idem_req_id = _require_non_empty_str(idempotency.get("requestId"), "idempotency.requestId")
+            idem_expires_at = _require_int(idempotency.get("expiresAt"), "idempotency.expiresAt")
+
+        now_iso = _utc_now_iso()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT state_json FROM relay_rooms WHERE room_key = ?", (room_key,)).fetchone()
+                if row is None:
+                    conn.execute("ROLLBACK")
+                    return {"ok": False, "reason": "ROOM_NOT_FOUND"}
+
+                state = json.loads(row["state_json"])
+                if (
+                    state.get("controlSeq") != expected_control_seq
+                    or state.get("control", {}).get("holderId") != expected_holder_id
+                    or state.get("leaseExpiresAt") != expected_lease_expires_at
+                ):
+                    conn.execute("ROLLBACK")
+                    return {"ok": False, "reason": "CONFLICT"}
+
+                state["controlSeq"] = next_control_seq
+                state["control"] = next_control
+                state["leaseExpiresAt"] = next_lease_expires_at
+                conn.execute(
+                    "UPDATE relay_rooms SET state_json = ?, updated_at = ? WHERE room_key = ?",
+                    (json.dumps(state, ensure_ascii=False, separators=(",", ":")), now_iso, room_key),
+                )
+                conn.execute(
+                    "DELETE FROM relay_control_responses WHERE room_key = ? AND expires_at <= ?",
+                    (room_key, now_ms),
+                )
+                if idem_req_id is not None and idem_expires_at is not None:
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO relay_control_responses
+                            (room_key, request_id, control_seq, expires_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (room_key, idem_req_id, next_control_seq, idem_expires_at),
+                    )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return {"ok": True}
+
+    def relay_append_events(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """controlSeq 検証と (targetId, eventId) 重複排除を単一トランザクションで原子的に実行する。"""
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be an object.")
+        _, _, room_key = _extract_room_key(payload.get("room"))
+        expected_control_seq = _require_int(payload.get("expectedControlSeq"), "expectedControlSeq", min_value=0)
+        target_id = _require_non_empty_str(payload.get("targetId"), "targetId")
+        raw_events = payload.get("events")
+        if not isinstance(raw_events, list):
+            raise ValueError("events must be an array.")
+
+        normalized_events: list[tuple[str, dict[str, Any]]] = []
+        for item in raw_events:
+            if not isinstance(item, dict) or not isinstance(item.get("payload"), dict):
+                raise ValueError("each event needs eventId and payload object.")
+            event_id = _require_non_empty_str(item.get("eventId"), "eventId")
+            normalized_events.append((event_id, item["payload"]))
+
+        now_iso = _utc_now_iso()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT state_json FROM relay_rooms WHERE room_key = ?", (room_key,)).fetchone()
+                if row is None:
+                    conn.execute("ROLLBACK")
+                    return {"ok": False, "reason": "ROOM_NOT_FOUND"}
+
+                state = json.loads(row["state_json"])
+                current_seq = int(state["controlSeq"])
+                if expected_control_seq > current_seq:
+                    conn.execute("ROLLBACK")
+                    return {"ok": False, "reason": "INVALID_CONTROL_SEQ"}
+                if expected_control_seq < current_seq:
+                    conn.execute("ROLLBACK")
+                    return {
+                        "ok": False,
+                        "reason": "STALE_CONTROL_SEQ",
+                        "currentControlSeq": current_seq,
+                    }
+
+                accepted: list[dict[str, Any]] = []
+                appended = False
+                for event_id, event_payload in normalized_events:
+                    known = conn.execute(
+                        """
+                        SELECT event_seq FROM relay_event_dedup
+                        WHERE room_key = ? AND target_id = ? AND event_id = ?
+                        """,
+                        (room_key, target_id, event_id),
+                    ).fetchone()
+                    if known is not None:
+                        accepted.append({"eventId": event_id, "eventSeq": int(known["event_seq"])})
+                        continue
+
+                    state["eventSeq"] = int(state["eventSeq"]) + 1
+                    next_event_seq = state["eventSeq"]
+                    conn.execute(
+                        """
+                        INSERT INTO relay_event_dedup (room_key, target_id, event_id, event_seq)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (room_key, target_id, event_id, next_event_seq),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO relay_events (room_key, seq, payload_json, created_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (
+                            room_key,
+                            next_event_seq,
+                            json.dumps(
+                                {"targetId": target_id, "eventId": event_id, "payload": event_payload},
+                                ensure_ascii=False,
+                            ),
+                            now_iso,
+                        ),
+                    )
+                    accepted.append({"eventId": event_id, "eventSeq": next_event_seq})
+                    appended = True
+
+                if appended:
+                    conn.execute(
+                        "UPDATE relay_rooms SET state_json = ?, updated_at = ? WHERE room_key = ?",
+                        (json.dumps(state, ensure_ascii=False, separators=(",", ":")), now_iso, room_key),
+                    )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+        return {
+            "ok": True,
+            "accepted": accepted,
+            "latestEventSeq": int(state["eventSeq"]),
+            "appended": appended,
+        }
+
+    def relay_list_expired_lease_rooms(self, now: int) -> list[dict[str, Any]]:
+        """指定時刻時点で lease 期限切れの RoomKey 一覧を返す。"""
+        now_ms = _require_int(now, "now")
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT room_key, state_json FROM relay_rooms").fetchall()
+        expired: list[dict[str, Any]] = []
+        for row in rows:
+            state = json.loads(row["state_json"])
+            holder_id = state.get("control", {}).get("holderId")
+            lease_expires_at = state.get("leaseExpiresAt")
+            if holder_id is not None and lease_expires_at is not None and now_ms >= int(lease_expires_at):
+                expired.append(_room_key_dict(row["room_key"], state))
+        return expired
+
+    def relay_next_lease_expiry(self) -> int | None:
+        """次に期限切れとなる lease 時刻（ミリ秒）を返す。"""
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT state_json FROM relay_rooms").fetchall()
+        next_expiry: int | None = None
+        for row in rows:
+            state = json.loads(row["state_json"])
+            at = state.get("leaseExpiresAt")
+            if at is not None:
+                at_int = int(at)
+                if next_expiry is None or at_int < next_expiry:
+                    next_expiry = at_int
+        return next_expiry

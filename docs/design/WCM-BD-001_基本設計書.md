@@ -5,9 +5,9 @@ document_number: "WCM-BD-001"
 document_role: "normative"
 ssot_scope: "system_architecture"
 status: "draft"
-version: "0.6"
+version: "0.8"
 created_at: "2026-11-24"
-updated_at: "2026-11-26"
+updated_at: "2026-12-01"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Web更新チェッカーの目的・コンポーネント分離・責務境界・横断方針を、現行実装から逆起こしして明記し、改修時の設計のブレを防ぐため"
@@ -17,6 +17,7 @@ related_documents:
   - "WCM-DD-001 詳細設計書正本（相対パス: ./WCM-DD-001_詳細設計書.md）"
   - "WCM-DS-001 データ構造仕様書正本（相対パス: ./WCM-DS-001_データ構造仕様書.md）"
   - "ADR-002 例外処理方針とRuff BLE/B適用基準（相対パス: ../adr/ADR-002_exception-handling-policy.md）"
+  - "ADR-003 Web管理画面の閉域公開方式・control-sync-ui連携・SQLite部分移行（相対パス: ../adr/ADR-003_web-ui-control-sync-and-sqlite.md）"
   - "Python プロジェクト環境構築手順書 (uv版)（相対パス: ../setup/python_setup.md）"
   - "依存関係管理（相対パス: ../setup/dependency_management.md）"
   - "content_extractor モジュール 詳細テスト設計書（相対パス: ../test/test_design_content_extractor.md）"
@@ -38,17 +39,20 @@ related_documents:
   - 更新検知（リンク集合のSHA-256比較）
   - 更新ページのスクリーンショット取得（メール添付用、永続保存用）
   - 更新通知メールとエラー通知メールの送信
+  - 閉域公開対応のWeb管理画面およびHTTP API（プロファイル別URL管理、手動スキャン起動・ジョブ履歴閲覧、`config.yaml` 編集、永続スクリーンショット閲覧、ログ末尾閲覧、`control-sync-ui` 状態同期連携）
+  - SQLite（`data/web_cheacker.db`）による URL 監視状態・スキャンジョブ履歴・同期リレー用状態の管理と、`cheacker_url.json` との双方向同期による CLI 単体互換維持
   - 検索結果ページの品質評価（SQS: Search Quality Score）。監視本流から分離した任意機能として `search_quality` パッケージに置く
   - Google検索結果の妥当性検証スクリプト（`search_quality/search_and_validate.py`。補助ツール）
 - **対象外範囲**: 次は本書の対象外とする。
-  - `cheacker_tool.html`（本システムの処理から参照されない独立HTML。別用途のため設計対象外）
+  - `cheacker_tool.html`（ローカル File System Access API 依存の旧独立HTML。#104 の認証付きWeb管理画面・HTTP API により置き換え・補完されたため、本システムの処理からは参照せず設計対象外とする）
   - `scripts/choice_content_experiment.py`（手動実行の実験コード。`pytest` にも収集されない）
-  - 常駐実行・スケジューラ（定期起動はOSのタスク実行などに委ねる）
+  - 常駐スキャン・定期スケジューラ（定期起動はOSのタスク実行などに委ねる。Web API サーバーは運用者の操作受付用として常駐し、スキャンはオンデマンドで起動する）
 - **利用者・外部システム**:
 
 | 区分         | 名称                         | 関わり方                                                                 |
 | :----------- | :--------------------------- | :----------------------------------------------------------------------- |
-| 利用者       | 運用者（本ツールの設定者）   | コマンド起動、ユーザープロファイルとURLリストの管理、通知の受信          |
+| 利用者       | 運用者（本ツールの設定者）   | CLI起動およびWeb管理画面（閉域VPN経由）からのプロファイル・URL・設定・スキャン・ログ管理、通知の受信 |
+| 外部ネットワーク | Tailscale 閉域VPN（`tailscale serve` 等） | 運用者端末と Web API / UI サーバー間の閉域通信・TLS終端を担う（公開インターネットへ露出させない） |
 | 外部システム | 監視対象Webサイト            | Chromium経由でページ取得。`robots.txt` を事前確認する                    |
 | 外部システム | Gmail SMTPサーバー           | 通知メールの送信先（`smtp.gmail.com` ポート587、STARTTLS）               |
 | 外部システム | Google検索（補助ツールのみ） | `search_quality/search_and_validate.py` が検索結果のURLを取得する        |
@@ -58,7 +62,8 @@ related_documents:
   - Python 3.10 以上。Windows での運用を主とし、`core.py` は Windows 上でイベントループポリシーを Proactor に設定する。
   - ブラウザは Chromium（Playwright）に限定する。
   - 通知手段はメールのみで、メールアカウントは Gmail を前提とする。
-  - 永続データはローカルファイルのみで、データベースは使わない。
+  - 永続データはローカルファイルと SQLite（`data/web_cheacker.db`、WAL モード）を併用する。`cheacker_url.json` との双方向同期により、Web API を使用しない CLI 単体運用との互換性を維持する。
+  - Web 管理画面（`web/`）のビルドには Node.js（22 系想定）および `libs/control-sync-ui` サブモジュールのビルドが必要。ビルド成果物（`web/dist/`）は Python 側の `aiohttp` サーバーが静的配信する。
   - 本書は現行実装の挙動を記述する。
 - **主要な非機能要件**: 値は現行実装の設定・定数から読み取った現状値であり、正式な合意値ではない。
 
@@ -67,10 +72,10 @@ related_documents:
 | NFR-001 | 可用性       | 1URLの失敗で他URLの監視を止めない              | `process_url_async` の最上位で例外を記録して継続する                                                                                                                                                                                               | 単体テスト、ログ確認              | [ADR-002](../adr/ADR-002_exception-handling-policy.md)、WCM-DD-001 |
 | NFR-002 | 性能         | 同時スキャン数を設定で制御できる               | 既定2（`scan.worker_threads`）。ブラウザは1回の実行で1つ                                                                                                                                                                                           | 実行ログ                          | WCM-DD-001                                                         |
 | NFR-003 | 性能         | URLごとの処理時間を監視する                    | 既定60秒（`scan.timeout_per_url`）。超過は強制中断せず、エラー一覧へ記録する仕様。ページ読み込み1回あたりの待機時間は Full が最悪で約37秒、Quick が最悪で約15秒（最新ページへの追従などで読み込みが重なると60秒を超えうる。3.2） | エラー通知、ログ                  | WCM-DD-001                                                         |
-| NFR-004 | 保全性       | スキャン結果は後続処理の失敗で失われない       | スキャン直後に保存し、一時ファイル経由の置換で書き込む                                                                                                                                                                     | 異常終了時のファイル確認          | WCM-DS-001                                                         |
-| NFR-005 | セキュリティ | 認証情報とユーザーデータをリポジトリへ含めない | `users/*/` と `data/`、`log/` は Git管理対象外。サンプルは `.sample` のみ                                                                                                                                                  | `.gitignore`、リポジトリ検査      | 3.2、WCM-DS-001                                                    |
+| NFR-004 | 保全性       | スキャン結果・設定は後続処理や中断で失われない | スキャン直後に保存し、一時ファイル経由の置換（`.tmp` 置換 / `atomic_write_text`）で書き込む。Web API のジョブとURL状態は SQLite（WAL + `BEGIN IMMEDIATE`）で保護し、起動時に未終了ジョブを `failed` へリカバリする | 異常終了時のファイル・DB確認      | WCM-DS-001、WCM-DD-001                                             |
+| NFR-005 | セキュリティ | 認証情報と管理画面を外部公開せず保護する       | `users/*/`（`mail.yaml` を含む）、`data/`（`web_cheacker.db` を含む）、`log/` は Git管理対象外。Web API は Tailscale 閉域＋フェイルクローズ Bearer 認証（`AuthConfig`）で保護し、`mail.yaml` は API 経由で返却・更新しない | `.gitignore`、単体テスト          | 3.2、WCM-DS-001、ADR-003                                           |
 | NFR-006 | 遵法・礼儀   | `robots.txt` で拒否されたURLへはアクセスしない | Full、Quick、スクリーンショットの各入口で確認する                                                                                                                                                                          | 単体テスト                        | WCM-DD-001                                                         |
-| NFR-007 | 保守性       | 静的解析・型検査・テストをCIで実行する         | Ruff（`E,F,W,I,BLE,B`）、Mypy、Pytest。カバレッジを計測する（pytest-cov、対象 `src/`、ブランチ込み。下限値は未設定）                                                                                                       | `.github/workflows/ci-python.yml` | 環境・開発基盤仕様書（未作成。作成まで `pyproject.toml` が実体）   |
+| NFR-007 | 保守性       | 静的解析・型検査・テストをCIで実行する         | Python: Ruff（`E,F,W,I,BLE,B`）、Mypy、Pytest（`pytest-cov`、対象 `src/`、ブランチ込み、下限値未設定）。Web UI: TypeScript 型検査、Vitest、Vite ビルド                                                                                   | `.github/workflows/ci-python.yml`、`.github/workflows/ci-web.yml` | 環境・開発基盤仕様書（未作成。作成まで `pyproject.toml` 等が実体） |
 | NFR-008 | 監査性       | 実行ログを時刻付きファイルへ残す               | ファイル出力は `web-cheacker` ロガー（`web-cheackerV3.py`、`content_extractor/core.py`）に限定し、DEBUG以上、1ファイル10MB・5世代でローテーション。他モジュールのログは標準出力または標準loggingのみ                   | `log/` 配下                       | 3.2                                                                |
 
 品質ゲートの実行条件・合格基準は環境・開発基盤仕様書を正本とする。同仕様書は未作成のため、作成後にNFR-007の正本欄を更新する。テストケースと実行結果は再掲しない。
@@ -85,13 +90,14 @@ related_documents:
 | 4    | 連番ページ（`page-N`）では最新ページが移動していく     |   中   | URL内のページ番号を検出し、ページ内リンクの最大番号のページへ最大3回まで追従する                    | 正規表現による判定のため、独自のURL規則には対応できない                                                              | C-004（web_type_chk） | WCM-DD-001 |
 | 5    | 1URLの失敗で全体が止まる、または結果を失う             |   高   | URL単位で例外を隔離し、スキャン直後に保存する。失敗時は次回Fullスキャンを促す                       | 最上位境界のみ広い例外捕捉を許可する（ADR-002）                                                                      | C-002、C-003          | ADR-002    |
 | 6    | 検索結果ページが「結果なし」でも更新扱いになる         |   低   | 品質評価（SQS）で「結果なし」を判定する。埋め込みモデルを使うため任意の追加依存とする               | 容量の大きい依存（`torch` 系）を既定インストールから外した。品質評価は `search_quality` へ分離し、監視本流とは未連携 | C-006                 | WCM-DD-001 |
+| 7    | 外部端末からURL管理・設定・手動スキャンができず、`cheacker_url.json` 同時編集の競合リスクがある | 高 | Tailscale閉域VPN＋フェイルクローズBearer認証付きの `aiohttp` Web API と React 管理画面（`@ops-ui/kit` / `@wcm/web-cheacker`）を提供し、SQLite（WAL + `BEGIN IMMEDIATE`）と `cheacker_url.json` を双方向同期する | `cheacker_tool.html` のローカルディレクトリ選択制約を解消し、`scan_jobs` で二重起動を防止する。CLI単体互換のためJSON同期を維持し、同期リレーは任意で `@csu/relay`（`libs/control-sync-ui`）を接続する設計とする | C-010、C-011、C-012 | ADR-003、WCM-DD-001、WCM-DS-001 |
 
 ### 1.3 本書のSSOT範囲と文書境界
 
 - **本書の正本範囲**: `system_architecture`。システム全体の目的、アーキテクチャ、責務、境界、横断的な方針を定義する。
-- **詳細設計との境界**: 関数契約、DTO、具体的な制御フロー、状態遷移条件は WCM-DD-001 を正本とする。
-- **データ構造仕様との境界**: 永続化スキーマ、保存状態、移行、原子書き込み、排他制御は WCM-DS-001 を正本とする。
-- **外部インターフェース**: 外部公開する機能（他システムから呼ばれるAPI）は無いため、IF/API仕様書は作成しない。外部システムとの接続方針は 3.2 に記載し、個別の取り決めは WCM-DD-001 に記載する。
+- **詳細設計との境界**: 関数契約、DTO、具体的な制御フロー、状態遷移条件、Web API エンドポイント契約は WCM-DD-001 を正本とする。
+- **データ構造仕様との境界**: 永続化スキーマ（SQLite テーブルを含む）、保存状態、移行、原子書き込み、排他制御は WCM-DS-001 を正本とする。
+- **外部インターフェース**: Web API（`/api/*`）は Tailscale 閉域網内で運用者自身の管理画面から利用する専用インターフェースであり、第三者システム向けの外部公開契約は無いため独立した IF/API 仕様書は作成しない。Web API 境界のセキュリティ・運用方針は 3.2 に、各エンドポイントの契約・認証仕様は WCM-DD-001 §3.11〜§3.12 に記載する。外部システム（Webサイト、SMTP、Google検索）との接続方針は 3.2 に記載し、個別の取り決めは WCM-DD-001 に記載する。
 - **他文書との関係**: 要求・環境・運用・テスト・ADR・レビュー文書は、それぞれの `ssot_scope` を正本とし、本書の方針を上書きしない。
 - **全体ルール**: 文書分類、Frontmatter、ライフサイクル、矛盾時の解決は [ドキュメントガバナンス](../README.md) を正本とする。
 
@@ -103,48 +109,71 @@ related_documents:
 
 ```mermaid
 flowchart TD
-    subgraph Entry [実行入口]
-        Bat[cheack.bat / コマンド起動]
-        Main[src/web-cheackerV3.py<br/>オーケストレーター]
+    subgraph RemoteClient ["閉域リモートクライアント"]
+        Browser["運用者ブラウザ<br/>(@wcm/web-cheacker + @ops-ui/kit)"]
+        Tailscale["Tailscale 閉域VPN<br/>(tailscale serve / Tailnet)"]
     end
 
-    subgraph Core [コア制御レイヤー]
-        User[User<br/>設定読込]
-        DM[DataManager<br/>URL状態の保持と保存]
-        Notif[NotificationManager<br/>通知可否判断]
+    subgraph WebLayer ["Web API・同期レイヤー"]
+        WebAPI["Web API / 静的配信<br/>(src/web_api/server.py + auth.py)"]
+        Relay["@csu/relay 同期リレー<br/>(libs/control-sync-ui / 任意)"]
+        Storage["SQLiteStateStore<br/>(src/storage/sqlite_store.py)"]
     end
 
-    subgraph Extractor [content_extractor パッケージ]
-        Facade[core.py<br/>Full / Quick]
-        Helpers[playwright_helpers.py<br/>ページ準備・robots・撮影]
-        Tree[make_tree.py + dom_treeSt.py<br/>DOMツリー化]
-        Scorer[scorer.py + dom_utils.py<br/>スコアリング・再評価]
-        WType[web_type_chk.py<br/>ページ種別・最新ページ追従]
+    subgraph Entry ["実行入口"]
+        Bat["cheack.bat / コマンド起動"]
+        Main["src/web-cheackerV3.py<br/>オーケストレーター"]
     end
 
-    subgraph SearchQuality [search_quality パッケージ 任意・本流から分離]
-        Quality[evaluate.py + quality_evaluator.py + relevance_scorer.py<br/>品質評価 SQS]
+    subgraph Core ["コア制御レイヤー"]
+        User["User<br/>設定読込"]
+        DM["DataManager<br/>URL状態の保持と保存"]
+        Notif["NotificationManager<br/>通知可否判断"]
     end
 
-    subgraph Support [補助モジュール]
-        Mail[mail<br/>SMTP送信]
-        Html[text_struct<br/>HTML本文生成]
-        Log[utils/setup_logger.py]
-        Util[utils/util_str.py<br/>utils/file_handler.py]
+    subgraph Extractor ["content_extractor パッケージ"]
+        Facade["core.py<br/>Full / Quick"]
+        Helpers["playwright_helpers.py<br/>ページ準備・robots・撮影"]
+        Tree["make_tree.py + dom_treeSt.py<br/>DOMツリー化"]
+        Scorer["scorer.py + dom_utils.py<br/>スコアリング・再評価"]
+        WType["web_type_chk.py<br/>ページ種別・最新ページ追従"]
     end
 
-    subgraph Store [ローカルストレージ]
-        UserFiles[(users/名前/<br/>cheacker_url.json<br/>mail.yaml, config.yaml)]
-        Images[(users/名前/data/images)]
-        Temp[(temp_image 一時)]
-        Dom[(data/ドメイン.json)]
-        Logs[(log/)]
+    subgraph SearchQuality ["search_quality パッケージ 任意・本流から分離"]
+        Quality["evaluate.py + quality_evaluator.py + relevance_scorer.py<br/>品質評価 SQS"]
     end
 
-    subgraph Ext [外部システム]
-        Sites[監視対象サイト]
-        Smtp[Gmail SMTP]
+    subgraph Support ["補助モジュール"]
+        Mail["mail<br/>SMTP送信"]
+        Html["text_struct<br/>HTML本文生成"]
+        Log["utils/setup_logger.py"]
+        Util["utils/util_str.py<br/>utils/file_handler.py"]
     end
+
+    subgraph Store ["ローカルストレージ"]
+        DB[("data/web_cheacker.db<br/>urls, scan_jobs, relay_*")]
+        UserFiles[("users/名前/<br/>cheacker_url.json<br/>mail.yaml, config.yaml")]
+        Images[("users/名前/data/images")]
+        Temp[("temp_image 一時")]
+        Dom[("data/ドメイン.json")]
+        Logs[("log/")]
+    end
+
+    subgraph Ext ["外部システム"]
+        Sites["監視対象サイト"]
+        Smtp["Gmail SMTP"]
+    end
+
+    Browser -->|HTTPS / Bearer| Tailscale
+    Tailscale -->|HTTP プロキシ| WebAPI
+    Browser -.->|VITE_RELAY_URL 指定時| Relay
+    WebAPI -->|認証検証 / API / SPA静的配信| Storage
+    Storage <-->|WAL + BEGIN IMMEDIATE| DB
+    Storage <-->|双方向同期 / 原子置換| UserFiles
+    WebAPI -->|画像・ログ・config.yaml参照/更新| UserFiles
+    WebAPI -->|画像取得| Images
+    WebAPI -->|ログ末尾取得| Logs
+    WebAPI -->|サブプロセス起動| Main
 
     Bat --> Main
     Main --> User
@@ -169,16 +198,22 @@ flowchart TD
     Main --> Log
 ```
 
-図は静的な依存と主なデータの流れを示す。呼び出し順序と分岐条件は WCM-DD-001、保存形式は WCM-DS-001 を正本とする。
+図は静的な依存と主なデータの流れを示す。呼び出し順序と分岐条件は WCM-DD-001、保存形式は WCM-DS-001 を正本とする。なお `mail.yaml` は `User`（CLI・スキャンプロセス）のみが読み込み、Web API 経由での読み書き・返却は行わない。
 
 実行時の大まかな流れは次のとおり。
 
-1. 起動引数でユーザー名を決め、`User` が `mail.yaml` と `config.yaml` を読み込む。
-2. `DataManager` が `cheacker_url.json` を読み込み、URLごとの前回状態を保持する。
-3. Chromium を1つ起動し、URLごとに非同期タスクを作る。同時実行数はセマフォで制限する。
-4. 各タスクは Quick または Full でメインコンテンツを取得し、リンク集合のハッシュを前回値と比較して状態を更新する。
-5. 全タスク完了後、結果を先に保存する。差分があるURLだけスクリーンショットを撮る。
-6. 画像ファイル名を状態へ反映して再保存し、メールを送る。エラー一覧があれば条件に応じてエラー通知を送る。
+- **CLI 単体実行の流れ（`src/web-cheackerV3.py`）**:
+  1. 起動引数でユーザー名を決め、`User` が `mail.yaml` と `config.yaml` を読み込む。
+  2. `DataManager` が `cheacker_url.json` を読み込み、URLごとの前回状態を保持する。
+  3. Chromium を1つ起動し、URLごとに非同期タスクを作る。同時実行数はセマフォで制限する。
+  4. 各タスクは Quick または Full でメインコンテンツを取得し、リンク集合のハッシュを前回値と比較して状態を更新する。
+  5. 全タスク完了後、結果を先に保存する。差分があるURLだけスクリーンショットを撮る。
+  6. 画像ファイル名を状態へ反映して再保存し、メールを送る。エラー一覧があれば条件に応じてエラー通知を送る。
+- **Web 管理画面・API 経由の流れ（`src/web_api/server.py`）**:
+  1. 運用者ブラウザが Tailscale 閉域経由で `web/dist/`（SPA）を取得し、パスワードまたは静的トークンで Bearer 認証を行う。
+  2. URL 一覧の参照・追加・削除は `SQLiteStateStore` を通じて `urls` テーブルへ反映され、追加・削除時は `cheacker_url.json` へも原子的に書き出される。
+  3. 手動スキャン起動時は `scan_jobs` テーブルで同一プロファイルの二重実行を排他したうえで `cheacker_url.json` を書き出し、`src/web-cheackerV3.py` をサブプロセスとして非同期実行する。正常終了時に更新された `cheacker_url.json` を DB へ再同期する。
+  4. `VITE_RELAY_URL` が構成された場合は `@ops-ui/kit` の `useControlSync` を介して `@csu/relay` へ接続し、IndexedDB 永続化を伴う同期状態をヘッダに表示する（未設定時は API 直結モードで動作する）。
 
 ### 2.2 コンポーネント責務マッピング
 
@@ -193,8 +228,11 @@ flowchart TD
 | C-007            | 通知（`NotificationManager`、`mail`、`text_struct`）                                                        | 通知種別の可否判断、HTML本文の生成、SMTP送信。送信の実体は `src/mail/test_send_mail.py`（既存テスト・互換性維持のため現行モジュール名を継続）                                       | C-003 の設定に依存。外部SMTPへ接続する                                                                                                   | WCM-DD-001 §3.9             |
 | C-008            | 横断基盤（`src/utils`: `setup_logger.py`、`util_str.py`、`file_handler.py`）                                | ロガー構成、パス・ファイルの自動作成、ドメイン別JSON保存                                                                                                                                        | 全コンポーネントから利用される。依存先は標準ライブラリのみ                                                                               | WCM-DD-001 §3.10            |
 | C-009            | 検索妥当性検証（`src/search_quality/search_and_validate.py`）                                               | Google検索結果の上位URLを品質評価にかけ、妥当なページを選別する補助ツール                                                                                                                       | C-006（品質評価）に依存。監視本流とは独立して単体実行する                                                                                | WCM-DD-001 §3.8             |
+| C-010            | SQLite状態ストア（`src/storage/sqlite_store.py`）                                                           | SQLite（`data/web_cheacker.db`）による URL 状態・スキャンジョブ排他/履歴・`@csu/relay` 用永続化（ルーム/イベント/冪等応答/重複除去）、`cheacker_url.json` との双方向同期、`atomic_write_text` による原子保存 | 標準ライブラリ（`sqlite3`、`tempfile`）のみに依存。C-011 から利用される                                                                  | WCM-DD-001 §3.11、WCM-DS-001 §11 |
+| C-011            | Web API・認証・中継プロキシ（`src/web_api/server.py`、`src/web_api/auth.py`）                               | フェイルクローズ Bearer 認証（`AuthConfig`）、レート制限、REST API、`/api/relay-store/*` ストアブリッジ、`/relay/*` SSE対応リバースプロキシ、非同期スキャンジョブ起動と起動時リカバリ、画像・ログ配信、`web/dist/` SPA 静的配信 | C-010、aiohttp、PyYAML に依存。サブプロセスとして C-002 を起動し、任意で `@wcm/relay-server` へ中継                                     | WCM-DD-001 §3.11〜3.12      |
+| C-012            | Web管理UI・リレー（`web/packages/ops-ui-kit`、`web/apps/web-cheacker`、`web/apps/relay-server`、`libs/control-sync-ui`） | `@ops-ui/kit` 汎用運用UI、 `@wcm/web-cheacker` コンソール、および `@wcm/relay-server`（`AsyncRelayCore` + `HttpRelayStore`）による状態同期連携                                                                         | C-011（HTTP/Bearer・`/api/relay-store/*`）および `/relay` 経由で接続。成果物は `web/dist/`・`web/apps/*/dist/` へ出力                 | WCM-DD-001 §3.13            |
 
-依存は C-002 → C-003/C-004/C-007/C-008 の一方向で、循環はない。`search_quality` から `content_extractor` への一方向の依存だけがあり、逆はない。アプリケーションのソースはすべて `src/` 配下に置き、各パッケージはトップレベルのパッケージ（`content_extractor`、`search_quality`、`mail`、`text_struct`、`utils`）として解決される。そのため `src/` が import パスに含まれることを前提とする（スクリプトとして起動する場合は `src/` が自動で先頭に入り、テストでは `pyproject.toml` の `pythonpath` で担保する）。
+依存は監視本流が C-002 → C-003/C-004/C-007/C-008、Web 管理系が C-012 → C-011 → C-010（およびサブプロセス経由で C-002）の一方向で、循環はない。`search_quality` から `content_extractor` への一方向の依存だけがあり、逆はない。Python アプリケーションのソースはすべて `src/` 配下に置き、各パッケージはトップレベルのパッケージ（`content_extractor`、`search_quality`、`mail`、`text_struct`、`utils`、`storage`、`web_api`）として解決される。そのため `src/` が import パスに含まれることを前提とする（スクリプトとして起動する場合は `src/` が自動で先頭に入り、Web API モジュール起動時は `PYTHONPATH=src` または `uv run` 環境下のパス設定を用い、テストでは `pyproject.toml` の `pythonpath` で担保する）。
 
 ---
 
@@ -202,22 +240,33 @@ flowchart TD
 
 ### 3.1 実行前提環境
 
-- **対応OS**: Windows を主とする。CI は Linux で実行される。`core.py` の Proactor 設定は Windows 限定の処理である。
-- **ランタイム要件**: Python 3.10 以上（`pyproject.toml` の `requires-python`）。
-- **依存管理・パッケージマネージャーの正本**: `pyproject.toml` と `uv.lock`（`uv` 推奨）。手順は [python_setup.md](../setup/python_setup.md) と [dependency_management.md](../setup/dependency_management.md)。
-- **外部依存ツール**: Chromium（`playwright install` で導入）。品質評価を使う場合のみ `quality` 追加依存（`scikit-learn`、`sentence-transformers`）が必要。
-- **実行エントリポイント**: `python src/web-cheackerV3.py <ユーザー名>`。ユーザー名を省略すると `jav` が使われる。相対パス（`users/`、`log/`、`data/`、`temp_image`）はカレントディレクトリ基準で解決されるため、プロジェクトルートで実行する。
-- **必要な設定**: `users/<名前>/mail.yaml`（必須。無いと起動時に失敗する）、`users/<名前>/config.yaml` または共通の `users/config.yaml`（任意）。環境変数は使わない。
+- **対応OS**: Windows を主とする。CI は Linux（Python / Node.js）で実行される。`core.py` の Proactor 設定は Windows 限定の処理である。
+- **ランタイム要件**: Python 3.10 以上（`pyproject.toml` の `requires-python`）。Web UI ビルド時のみ Node.js（CI は 22 系）と `libs/control-sync-ui` サブモジュールが必要。
+- **依存管理・パッケージマネージャーの正本**: Python は `pyproject.toml` と `uv.lock`（`uv` 推奨）。手順は [python_setup.md](../setup/python_setup.md) と [dependency_management.md](../setup/dependency_management.md)。Web UI は `web/package.json`（npm workspaces）および `libs/control-sync-ui/package.json`。
+- **外部依存ツール**: Chromium（`playwright install` で導入）。品質評価を使う場合のみ `quality` 追加依存（`scikit-learn`、`sentence-transformers`）が必要。閉域リモート公開には Tailscale（必要に応じ `tailscale serve`）を使用する。
+- **実行エントリポイントと運用起動**:
+  - **CLI 単体実行**: `python src/web-cheackerV3.py <ユーザー名>`（省略時 `jav`）。相対パス（`users/`、`log/`、`data/`、`temp_image`）はカレントディレクトリ基準で解決されるため、プロジェクトルートで実行する。Web API や環境変数は不要。
+  - **Web UI ビルド（UI 同梱配信時）**: サブモジュール（`npm --prefix libs/control-sync-ui ci && npm --prefix libs/control-sync-ui run build`）を事前ビルドした上で、`npm --prefix web run build` により `web/dist/` を生成する（`aiohttp` が `web/dist/index.html` を検出して SPA を配信する）。
+  - **Web API サーバー起動**: `PYTHONPATH=src python -m web_api.server --host 127.0.0.1 --port 8080`（既定ホスト `127.0.0.1`、ポート `8080`、ベースディレクトリ `.`）。閉域公開時は実行マシンをスリープさせない運用とし、`tailscale serve` 等でループバック上のサーバーを Tailnet へ公開する。
+- **必要な設定・環境変数**:
+  - **設定ファイル**: `users/<名前>/mail.yaml`（`notification.type=email` の場合に必須。`none` の場合は不要）、`users/<名前>/config.yaml` または共通の `users/config.yaml`（任意）。
+  - **Web API 認証環境変数（`AuthConfig`）**: `WCM_AUTH_TOKEN`（静的 Bearer トークン）、`WCM_AUTH_PASSWORD`（平文ログインパスワード）または `WCM_AUTH_PASSWORD_HASH`（`pbkdf2_sha256$...` 形式のハッシュ推奨）の少なくとも1つが必須（未設定時は起動拒否。`--allow-insecure-local` はループバックホスト限定の開発時のみ許可）。再起動を跨いで署名付きトークンを維持する場合は `WCM_TOKEN_SECRET` を固定設定する（未設定時は起動ごとに乱数生成され、再起動で既発行トークンが失効する）。有効期限は `WCM_TOKEN_TTL_SECONDS`（既定 `86400` 秒、最小 `60` 秒）。
+  - **UI 接続・同期設定（任意）**: ビルド時環境変数 `VITE_API_BASE_URL`（未指定時は同一オリジン）、`VITE_RELAY_URL`（`@csu/relay` 接続先。未指定時はリレー無効の API 直結モード）。
 - **品質目標・品質ゲート**: NFR-007 を参照。実行条件と合格基準は環境・開発基盤仕様書（未作成）を正本とする。
 
 ### 3.2 安全回路・システム境界方針
 
-- **外部アクター・外部システム**: 1.1 の表のとおり。外部から本システムを呼び出す経路は無い。
+- **外部アクター・外部システム**: 1.1 の表のとおり。インターネットからの直接接続は受け付けず、Tailscale 閉域網内の運用者端末のみが Web API / 管理UI へ到達する構成を基本とする（ADR-003）。
 - **入出力と信頼境界**:
   - 信頼できない入力は、監視対象サイトのHTML・テキスト・リンク、`robots.txt`、Google検索結果のURLである。
+  - Web API への入力（プロファイル名、URL、画像/ログのファイル名、`config.yaml` 更新ボディ、Bearer トークン、ログインパスワード）はサーバー側で必ず検証する。プロファイル名は `[A-Za-z0-9_-]{1,64}` かつ予約名 `sample` 除外、URL は `http`/`https` かつ制御文字禁止、ファイル名はディレクトリ区切りや `..` を禁止し `is_relative_to` でルート外アクセスを遮断する。
+  - `config.yaml` の Web API 経由更新は `scan` / `notification` / `screenshot` の3セクションのみ許可する。`mail.yaml` は Web API から一切読み書き・返却しない。
   - メール本文へ埋め込むURLと文字列は、テンプレートの自動エスケープを通し、リンク化するURLは `http`/`https` で制御文字を含まないものに限る。エラー通知の文言は HTML エスケープする。
   - 利用者が管理する設定ファイル（`cheacker_url.json`、`mail.yaml`、`config.yaml`）は信頼するが、YAML は `safe_load` で読み込む。
-- **認証・認可境界**: 本システム自体に認証はない。Gmail への認証は `mail.yaml` のアカウントとアプリパスワードで行う。権限不足や認証失敗時の個別処理は無く、例外として扱われる（通知送信の失敗で実行全体が異常終了し得る。詳細は WCM-DD-001 §3.9）。
+- **認証・認可境界**:
+  - **Web API**: アプリケーション層でフェイルクローズの Bearer 認証（`AuthConfig`）を適用し、`GET /api/health`、`POST /api/auth/login`、および静的配信ルート以外の全 `/api/*` へ有効な Bearer トークンを要求する。ログイン失敗時はクライアント単位のレート制限（5回/60秒、失敗時0.5秒待機、超過時 `429 Retry-After`）を行う。
+  - **ブラウザ側トークン保持**: `@ops-ui/kit` の `localStorage`（`createLocalTokenStore`）を使用する。Tailscale 閉域 VPN 内の個人運用を前提に許容し、静的 HTML フォールバック応答には `X-Content-Type-Options: nosniff` を付与する（将来の多人数・公開運用時は `sessionStorage` または `HttpOnly` Cookie 方式へ見直す。ADR-003）。
+  - **CLI・メール送信**: CLI 単体起動自体に認証はない。Gmail への認証は `mail.yaml` のアカウントとアプリパスワードで行う。権限不足や認証失敗時の個別処理は無く、例外として扱われる（通知送信の失敗で実行全体が異常終了し得る。詳細は WCM-DD-001 §3.9）。
 - **タイムアウトと再試行制御**:
   - ページ取得は、`domcontentloaded` 待機10秒、`body` 待機10秒、ネットワークアイドル待機15秒（超過時は警告のみで続行）。
   - Quickスキャンは、ページ遷移10秒、セレクタ出現待機5秒。
@@ -233,16 +282,19 @@ flowchart TD
   - ページ種別がページ番号URLの場合の再帰追従は最大3回。
   - メインコンテンツの再評価ループは最大5回。
   - 通知送信（SMTP）に再試行・タイムアウト設定は無い。
-- **排他制御・競合防止**: 状態の保持は `DataManager` 内のDataFrameで行い、ファイルへの書き込み・読み込みはスレッドロックで囲む。処理は単一スレッドの asyncio で動くため、現状ではこのロックが競合を防ぐ場面は無い。複数プロセスの同時実行（同一ユーザープロファイルの二重起動）に対する排他は無い。`robots.txt` の取得はオリジンごとのロックで重複取得を防ぐ。
+- **排他制御・競合防止**:
+  - **Web API / SQLite 経由**: `data/web_cheacker.db`（WAL モード、`busy_timeout=5000`）上で `BEGIN IMMEDIATE` トランザクションを使用し、URL 同期および `scan_jobs` による同一プロファイルの二重スキャン起動防止（実行中があれば `409 Conflict`）を保証する。
+  - **CLI 単体（`DataManager`）**: 状態の保持は `DataManager` 内の DataFrame で行い、ファイルへの書き込み・読み込みはスレッドロックで囲むが、CLI 直接実行同士のプロセス間排他は無い（Web API 管理下のスキャンと CLI 直接実行を同時に重ねない運用とする）。`robots.txt` の取得はオリジンごとのロックで重複取得を防ぐ。
 - **失敗時保全契約**:
-  - 保存は一時ファイルへ書いてから置換するため、書き込み途中の中断で既存ファイルを壊さない。
+  - 保存は一時ファイルへ書いてから `os.replace` で置換するため（`DataManager` の `.tmp` 置換、および `SQLiteStateStore` / `config.yaml` 更新の `atomic_write_text` による一意一時ファイル置換）、書き込み途中の中断で既存ファイルを壊さない。
+  - Web API サーバーは起動時に未終了（`queued` / `running`）の `scan_jobs` を `failed` へ自動リカバリし、中断による永続的なロック残留を防ぐ。シャットダウン時は実行中バックグラウンドタスクをキャンセルして終了状態を記録する。
   - スキャン結果は、スクリーンショットや通知より先に保存する。
   - URLのスキャンが失敗した場合は、次回のFullスキャンを促すためセレクタ一覧とFullスキャン日時を消去する。ハッシュと更新日時は保持するため、失敗しても更新扱いにはならない。
   - 失敗内容はエラー一覧とログに残し、設定が有効ならエラー通知メールで利用者へ知らせる。
 - **機密情報・監査ログ方針**:
-  - `users/*/`（ユーザープロファイル。`mail.yaml` の認証情報を含む）、`data/`、`log/`、`/src/mail/mail.yaml` は Git管理対象外とする。リポジトリへ置くのは `.sample` のみ。
-  - `mail.yaml` は平文でパスワード（Gmailアプリパスワード）を保持する。ファイル権限による保護は実装していない。
-  - ログへ認証情報は出力しない。ログには監視対象URL、DataFrame全体（URLとハッシュ等）、抽出セレクタが出力される。
+  - `users/*/`（ユーザープロファイル。`mail.yaml` の認証情報を含む）、`data/`（`data/web_cheacker.db` を含む）、`log/`、`/src/mail/mail.yaml`、`web/dist/`、`web/node_modules/` は Git管理対象外とする。リポジトリへ置くのは `.sample` のみ。
+  - `mail.yaml` は平文でパスワード（Gmailアプリパスワード）を保持する。ファイル権限による保護は実装していないため、Web API 非公開および Git 除外で保護する。
+  - ログへ `mail.yaml` や `WCM_AUTH_*` / `WCM_TOKEN_SECRET` 等の認証情報は出力しない。スキャンログには監視対象URL、DataFrame全体（URLとハッシュ等）、抽出セレクタが出力される。
 
 ---
 
@@ -250,10 +302,12 @@ flowchart TD
 
 - **拡張時のルール**:
   - 監視本流の制御は C-002、ページ解析は C-004 に置き、C-004 から C-002・C-003・C-007 へは依存しない（逆方向の依存を作らない）。
+  - Web 管理層（C-011 / C-012）は C-010（`SQLiteStateStore`）およびサブプロセス境界の C-002 を利用し、抽出コア（C-004）の内部へ直接依存しない。`mail.yaml` の認証情報は Web API へ露出させない。
+  - フロントエンドの汎用UI部品（認証ゲート、APIクライアント、設定エディタ、ジョブパネル、ログビューア、`control-sync-ui` 連携）は `@ops-ui/kit` に置き、Web更新チェッカー固有の画面・API呼び出し・設定スキーマは `@wcm/web-cheacker` に分離する。
   - 外部サイトへアクセスする処理は、`robots.txt` の確認を経由する。新しい取得経路を追加する場合も同じ確認を入れる。ただし、監視本流から独立した補助ツール `search_quality/search_and_validate.py` は例外とし、Googleの検索ページを `robots.txt` の確認なしで開く。
   - 新しい通知手段を追加する場合は C-007 に閉じ込め、`notification.type` で切り替える。
   - 1URLの失敗が全体へ波及しないよう、URL単位の境界以外では広い例外捕捉を使わない（ADR-002）。
-- **仕様の決定権 (SSOT)**: 基本設計方針は本書を正本とし、具象シグネチャ・状態遷移は WCM-DD-001、永続化スキーマは WCM-DS-001 を正本とする。文書全体の分類・ライフサイクルは [ドキュメントガバナンス](../README.md) を参照する。
+- **仕様の決定権 (SSOT)**: 基本設計方針は本書を正本とし、具象シグネチャ・状態遷移・Web API エンドポイント契約は WCM-DD-001、永続化スキーマは WCM-DS-001 を正本とする。文書全体の分類・ライフサイクルは [ドキュメントガバナンス](../README.md) を参照する。
 - **変更影響の確認方法**: コンポーネント間の責務や境界を変える場合は、本書 → WCM-DD-001 → WCM-DS-001 の順に更新する。永続化形式を変える場合は WCM-DS-001 を先に更新し、移行方針を決めてから実装する。判断理由が将来必要になる変更は ADR を作成する。
 
 ---
@@ -282,3 +336,5 @@ flowchart TD
 | Rev.0.4 | 2026-11-24 | xzyozi | レビュー指摘に基づき、タイムアウトの最悪値を「ページ読み込み1回あたり」と明確にし、読み込みが重なる場合の待機時間を追記。Rev.0.2 の「未使用コード削除」は一部のみで、残りは #92 Q-005 で管理していることを明記 |
 | Rev.0.5 | 2026-11-26 | xzyozi | #99（#92 グループB）に基づき、タイムアウト比較・ログ出力対象・補助ツールの robots.txt 例外・通知モジュール名・cheack.bat の記述を現行実装仕様として確定                                                    |
 | Rev.0.6 | 2026-11-26 | xzyozi | #89 に伴い、`make_tree` の重複 `networkidle` 待機解消（Full/Quick で `wait_for_load=False`）に合わせて待機時間最悪値を更新                                                                                 |
+| Rev.0.7 | 2026-11-29 | xzyozi | #104（ADR-003）に伴い、`cheacker_tool.html` の後継としての Web管理画面（`@ops-ui/kit`・`@wcm/web-cheacker`）・`aiohttp` Web API・フェイルクローズ Bearer 認証・Tailscale 閉域公開・`@csu/relay` 連携・SQLite 状態管理を全体構成・コンポーネント責務・運用前提・境界方針へ反映 |
+| Rev.0.8 | 2026-12-01 | xzyozi | #112 の `mail.yaml` 任意化（`notification.type` が `email` の場合のみ読込）に伴う設計書の改訂履歴を追記。あわせてメール通知の有効判定を `User.email_enabled` に集約し、`notification` が null など dict 以外でも起動時に落ちないよう変更                                      |
