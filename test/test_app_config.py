@@ -125,7 +125,11 @@ def test_load_app_config_handles_invalid_yaml_as_empty_dict(tmp_path, monkeypatc
 def test_send_resultmail_uses_fresh_empty_image_list_by_default(tmp_path, monkeypatch, web_checker_module):
     """send_resultmail で image_list 省略時に新しい空リストが使われる（B006 対策）。"""
     monkeypatch.chdir(tmp_path)
-    _prepare_user_dir(tmp_path, "jav")
+    user_dir = _prepare_user_dir(tmp_path, "jav")
+    (user_dir / "config.yaml").write_text(
+        yaml.safe_dump({"notification": {"type": "email"}}),
+        encoding="utf-8",
+    )
     user = web_checker_module.User("jav")
 
     with patch.object(web_checker_module, "send_email") as mock_send:
