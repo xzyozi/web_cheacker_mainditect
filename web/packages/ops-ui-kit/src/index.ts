@@ -10,6 +10,7 @@ export {
   type TokenStore,
 } from "./client/apiClient.js";
 export { AuthImage, ImageLightboxModal, type AuthImageProps, type ImageLightboxModalProps } from "./components/AuthImage.js";
+export { CardGridView, type CardGridCard, type CardGridViewProps } from "./components/CardGridView.js";
 export { DataListView, type DataColumn, type DataListViewProps } from "./components/DataListView.js";
 export { JobRunnerPanel, type JobRunnerPanelProps, type OpsJob } from "./components/JobRunnerPanel.js";
 export { LogTailViewer, type LogFileMeta, type LogTailViewerProps } from "./components/LogTailViewer.js";
