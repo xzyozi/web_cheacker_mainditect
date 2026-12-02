@@ -5,9 +5,9 @@ document_number: "WCM-DS-001"
 document_role: "normative"
 ssot_scope: "persistent_data"
 status: "draft"
-version: "0.6"
+version: "0.7"
 created_at: "2026-11-24"
-updated_at: "2026-11-29"
+updated_at: "2026-12-02"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Web更新チェッカーが永続化・読込するファイルおよびSQLiteデータベースの構造、保存状態、原子置換、排他制御、設定の既定値を定義するため"
@@ -55,7 +55,7 @@ flowchart LR
     subgraph Runtime ["実行時生成 Git管理対象外"]
         DB[("data/web_cheacker.db<br/>SQLite WAL")]
         Dom["data/ドメイン.json"]
-        Temp["temp_image/*.png 一時"]
+        Temp["OS一時フォルダ (wcm_temp_*/*.png)"]
         Log["log/web-chk_日時.log"]
     end
 
@@ -72,7 +72,7 @@ flowchart LR
 | 通知設定     | `users/<名前>/mail.yaml`                              | 運用者が作成                       | 対象外           | 実行時は読み取りのみ（Web API からは一切読み書き・返却しない） |
 | アプリ設定   | `users/<名前>/config.yaml` または `users/config.yaml` | 運用者が作成 / Web API（プロファイル専用のみ更新） | 共通設定のみ対象 | 実行時は読み取りのみ。Web API `PUT` 時は一意一時ファイル＋`os.replace` で原子保存 |
 | 永続画像     | `users/<名前>/data/images/*.png`                      | `save_screenshot`                  | 対象外           | 差分URLごと（Web API から読み取り配信） |
-| メール用画像 | `temp_image/*.png`（設定値で変更可）                  | `save_screenshot`                  | 対象外           | 差分URLごと。実行前後に削除       |
+| メール用画像 | OS 一時ディレクトリ配下 `wcm_temp_*/*.png`            | `save_screenshot`                  | 対象外           | 差分URLごと。実行ごとに作成し `finally` で削除 |
 | 抽出結果     | `data/<ドメイン>.json`                                | `utils.file_handler.save_json`     | 対象外           | Fullスキャン成功ごと              |
 | ログ         | `log/web-chk_<YYYYMMDD_HHMMSS>.log`                   | `utils.setup_logger`               | 対象外           | 実行中（Web API から末尾読み取り） |
 | 品質評価設定 | `src/search_quality/config/*.json`                    | 開発者                             | 対象             | 実行時は読み取りのみ              |
@@ -193,7 +193,7 @@ Fullスキャン成功のたびに、`DOMTreeSt.to_dict()` の結果をUTF-8の�
 | `notification.type`            | 文字列 | `none`           | `email` または `none`                                                              |
 | `notification.notify_on_error` | 真偽   | 偽               | エラー一覧をメールで通知するか。`type` が `email` のときのみ有効                   |
 | `screenshot.enabled`           | 真偽   | 偽               | 差分URLのスクリーンショットを撮るか。`notification.type` は参照されない            |
-| `screenshot.temporary_dir`     | 文字列 | `temp_image`     | メール用画像の一時フォルダ。実行前後に削除される。保存先に重要なファイルを置かない |
+| `screenshot.temporary_dir`     | 文字列 | （参照されない） | 互換のため YAML 上に存在しても実装では参照・削除しない。メール用一時画像は実行ごとに生成する OS 一時ディレクトリ（`wcm_temp_*`）を使用 |
 | `screenshot.email_width`       | 整数   | 500              | メール用画像の幅（px）                                                             |
 | `screenshot.permanent_width`   | 整数   | 1920             | 永続画像の幅（px）                                                                 |
 | `screenshot.permanent_dir`     | 文字列 | （廃止・参照されない） | 現行の共通設定・READMEからは削除済み。旧設定ファイルに残っていても実装は参照せず、実際の保存先は `users/<名前>/data/images` 固定 |
@@ -375,3 +375,4 @@ Web 管理画面・HTTP API における URL 監視状態、スキャンジョ�
 | Rev.0.4 | 2026-11-26 | xzyozi | #99（#92 グループB）に基づき、`screenshot.permanent_dir` の廃止扱いとログ出力範囲の仕様を確定                                                              |
 | Rev.0.5 | 2026-11-26 | xzyozi | #98（#92 グループA）の不具合修正に伴い、`css_selector_list` のハッシュ未変化時更新と画像ファイル名の禁止文字サニタイズを反映                               |
 | Rev.0.6 | 2026-11-29 | xzyozi | #104（ADR-003）に伴い、SQLite（`data/web_cheacker.db`: `urls`・`scan_jobs`・`relay_rooms`・`relay_events`）のスキーマ、`cheacker_url.json` との双方向同期ルール、一意一時ファイル＋`os.replace` による原子置換、`mail.yaml` の Web API 非公開方針を追加 |
+| Rev.0.7 | 2026-12-02 | xzyozi | メール用一時画像を `tempfile.mkdtemp(prefix="wcm_temp_")` による実行ごとの OS 一時ディレクトリへ変更し、`screenshot.temporary_dir` を実装上非参照・非削除とする旨を反映 |

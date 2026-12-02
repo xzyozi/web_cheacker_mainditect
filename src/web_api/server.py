@@ -6,7 +6,6 @@ import argparse
 import asyncio
 from collections import deque
 from datetime import datetime, timezone
-import ipaddress
 import logging
 import math
 import os
@@ -230,8 +229,7 @@ async def _auth_middleware(request: web.Request, handler: Callable[[web.Request]
 
     auth = request.app[AUTH_KEY]
     if not auth.is_configured:
-        request[AUTH_SUBJECT_KEY] = "local-dev"
-        return await handler(request)
+        return web.json_response({"error": "unauthorized", "message": "Valid bearer token is required."}, status=401)
 
     token = _extract_bearer_token(request)
     if token is None and is_relay and request.method == "GET" and rel_path.endswith("/notifications"):
@@ -791,7 +789,6 @@ def create_app(
     base_dir: str | Path = ".",
     db_path: str | Path | None = None,
     auth_config: AuthConfig | None = None,
-    allow_insecure_local: bool = False,
     scan_runner: Callable[[str], Awaitable[int]] | None = None,
     static_dir: str | Path | None = None,
     login_max_attempts: int = 5,
@@ -799,11 +796,11 @@ def create_app(
     relay_upstream_url: str | None = None,
     base_path: str | None = None,
 ) -> web.Application:
-    """Web API アプリケーションを構築する。認証未設定かつ allow_insecure_local=False の場合は失敗する。"""
+    """Web API アプリケーションを構築する。認証未設定の場合は起動を拒否する（フェイルクローズ）。"""
     resolved_base = Path(base_dir).resolve()
     resolved_base_path = normalize_base_path(base_path if base_path is not None else os.environ.get("WCM_BASE_PATH"))
     resolved_auth = AuthConfig.from_env() if auth_config is None else auth_config
-    if not resolved_auth.is_configured and not allow_insecure_local:
+    if not resolved_auth.is_configured:
         raise ValueError(
             "Authentication must be configured (WCM_AUTH_TOKEN, WCM_AUTH_PASSWORD, or WCM_AUTH_PASSWORD_HASH)."
         )
@@ -886,18 +883,6 @@ def create_app(
     return app
 
 
-def _is_loopback_host(host: str) -> bool:
-    cleaned = host.strip()
-    if cleaned.startswith("[") and cleaned.endswith("]"):
-        cleaned = cleaned[1:-1]
-    if cleaned.lower() == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(cleaned).is_loopback
-    except ValueError:
-        return False
-
-
 def main(argv: list[str] | None = None) -> None:
     """Web API サーバーの CLI エントリポイント。"""
     parser = argparse.ArgumentParser(description="Web Checker API server")
@@ -910,23 +895,14 @@ def main(argv: list[str] | None = None) -> None:
         help="Optional URL subpath prefix such as /web-checker (default: WCM_BASE_PATH or root /)",
     )
     parser.add_argument(
-        "--allow-insecure-local",
-        action="store_true",
-        help="Allow running without auth ONLY when bound to loopback host",
-    )
-    parser.add_argument(
         "--relay-upstream-url",
         default=None,
         help="Upstream @wcm/relay-server base URL (default: WCM_RELAY_UPSTREAM_URL)",
     )
     args = parser.parse_args(argv)
 
-    if args.allow_insecure_local and not _is_loopback_host(args.host):
-        parser.error("--allow-insecure-local requires a loopback --host (127.0.0.1, ::1, or localhost).")
-
     app = create_app(
         base_dir=args.base_dir,
-        allow_insecure_local=args.allow_insecure_local,
         relay_upstream_url=args.relay_upstream_url,
         base_path=args.base_path,
     )
