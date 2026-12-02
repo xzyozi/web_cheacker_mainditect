@@ -17,7 +17,6 @@ type AuthMode = "password" | "token";
 
 export function AuthGate({ client, title, subtitle, children }: AuthGateProps) {
   const [status, setStatus] = useState<"checking" | "authenticated" | "login_required">("checking");
-  const [authEnabled, setAuthEnabled] = useState(true);
   const [relayEnabled, setRelayEnabled] = useState(false);
   const [subject, setSubject] = useState("operator");
   const [mode, setMode] = useState<AuthMode>("password");
@@ -32,12 +31,11 @@ export function AuthGate({ client, title, subtitle, children }: AuthGateProps) {
       const health = await client.requestJson<HealthResponse>("/api/health");
       setRelayEnabled(Boolean(health.relay_enabled));
       if (!health.auth_configured) {
-        setAuthEnabled(false);
-        setSubject("local-dev");
-        setStatus("authenticated");
+        client.tokenStore.clearToken();
+        setErrorMsg("サーバー側の認証設定が無効なため利用できません（フェイルクローズ）。");
+        setStatus("login_required");
         return;
       }
-      setAuthEnabled(true);
       if (!client.tokenStore.getToken()) {
         setStatus("login_required");
         return;
@@ -169,5 +167,5 @@ export function AuthGate({ client, title, subtitle, children }: AuthGateProps) {
     );
   }
 
-  return <>{children({ authEnabled, relayEnabled, subject, logout })}</>;
+  return <>{children({ authEnabled: true, relayEnabled, subject, logout })}</>;
 }
