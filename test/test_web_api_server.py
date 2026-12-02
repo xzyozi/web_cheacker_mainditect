@@ -11,7 +11,6 @@ import yaml
 
 from storage import SQLiteStateStore
 from web_api import AuthConfig, create_app, hash_password
-from web_api.server import _is_loopback_host
 
 
 def _setup_workspace(tmp_path: Path) -> Path:
@@ -40,12 +39,14 @@ def _setup_workspace(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_create_app_fails_closed_without_auth_unless_allow_insecure_local(tmp_path):
+def test_create_app_always_fails_closed_without_auth(tmp_path):
+    from web_api import server
+
     with pytest.raises(ValueError, match="Authentication must be configured"):
         create_app(base_dir=tmp_path, auth_config=AuthConfig())
 
-    app = create_app(base_dir=tmp_path, auth_config=AuthConfig(), allow_insecure_local=True)
-    assert app is not None
+    with pytest.raises(SystemExit):
+        server.main(["--base-dir", str(tmp_path), "--allow-insecure-local"])
 
 
 @pytest.mark.asyncio
@@ -283,15 +284,6 @@ async def test_startup_recovers_interrupted_jobs_and_start_scan_handles_export_f
 
         failed_job = await (await client.get(f"/api/scans/{fail_data['job_id']}", headers=headers)).json()
         assert failed_job["job"]["status"] == "failed"
-
-
-def test_is_loopback_host():
-    assert _is_loopback_host("127.0.0.1") is True
-    assert _is_loopback_host("localhost") is True
-    assert _is_loopback_host("::1") is True
-    assert _is_loopback_host("[::1]") is True
-    assert _is_loopback_host("0.0.0.0") is False
-    assert _is_loopback_host("100.64.0.1") is False
 
 
 @pytest.mark.asyncio
@@ -654,15 +646,14 @@ def test_main_passes_base_path_option_to_app(tmp_path, monkeypatch):
     def fake_run_app(app, host, port):
         captured.update(base_path=app[server.BASE_PATH_KEY], host=host, port=port)
 
+    monkeypatch.setenv("WCM_AUTH_TOKEN", "tok-cli")
     monkeypatch.delenv("WCM_BASE_PATH", raising=False)
     monkeypatch.setattr(server.web, "run_app", fake_run_app)
-    server.main(
-        ["--base-dir", str(tmp_path), "--allow-insecure-local", "--port", "18080", "--base-path", "/web-checker/"]
-    )
+    server.main(["--base-dir", str(tmp_path), "--port", "18080", "--base-path", "/web-checker/"])
     assert captured == {"base_path": "/web-checker", "host": "127.0.0.1", "port": 18080}
 
     monkeypatch.setenv("WCM_BASE_PATH", "/from-env")
-    server.main(["--base-dir", str(tmp_path), "--allow-insecure-local"])
+    server.main(["--base-dir", str(tmp_path)])
     assert captured["base_path"] == "/from-env"
 
 
