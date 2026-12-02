@@ -115,8 +115,7 @@ pip install ".[quality]"
       notify_on_error: true   # エラー発生時にメールを送信する
 
     screenshot:
-      enabled: true           # 差分URLのスクリーンショットを有効にする（notification.type に関わらず有効。永続画像は users/{ユーザー名}/data/images/ へ保存）
-      temporary_dir: 'temp_image' # メール添付用スクリーンショットの一時フォルダ
+      enabled: true           # 差分URLのスクリーンショットを有効にする（notification.type に関わらず有効。永続画像は users/{ユーザー名}/data/images/ へ保存。メール用一時画像は実行ごとに OS 一時ディレクトリを使用）
       email_width: 500        # メール内のスクリーンショットの幅
       permanent_width: 1920   # 保存用スクリーンショットの幅
     ```

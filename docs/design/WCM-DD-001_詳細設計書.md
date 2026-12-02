@@ -5,9 +5,9 @@ document_number: "WCM-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "draft"
-version: "0.8"
+version: "0.9"
 created_at: "2026-11-24"
-updated_at: "2026-12-01"
+updated_at: "2026-12-02"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Web更新チェッカーの各モジュールの制御フロー、関数契約、DTO、状態遷移、エラー処理、機能テスト要件を、現行実装から逆起こしして定義するため"
@@ -132,7 +132,7 @@ sequenceDiagram
 | 手順 | 内容                                                                                                                             | 失敗時                                       |
 | :--- | :------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------- |
 | 1    | `User` を生成する。`users/` 配下のディレクトリと必要ファイルを自動作成し、設定を読み込む。`notification.type=email` の場合のみ `mail.yaml` を読み込む | メール通知有効時に `mail.yaml` が無い場合は例外で終了する |
-| 2    | 設定 `screenshot.temporary_dir`（既定 `temp_image`）を削除する                                                                   | -                                            |
+| 2    | `tempfile.mkdtemp(prefix="wcm_temp_")` で実行ごとに隔離された一時ディレクトリを生成する（設定値 `screenshot.temporary_dir` は参照・削除しない） | -                                            |
 | 3    | `DataManager` を生成し、各行の URL が空でないものにタスクを作る                                                                  | -                                            |
 | 4    | `scan.worker_threads`（既定2）個のセマフォで同時実行数を制限し、`asyncio.gather` で全完了を待つ                                  | 個別失敗は 3.3 で隔離済み                    |
 | 5    | `save_data` で保存し、`chk_diff` で差分URLを得る                                                                                 | -                                            |
@@ -390,16 +390,15 @@ flowchart TD
 
 ### 3.12 Web APIサーバー・ジョブ実行・静的配信（F-016、`src/web_api/server.py`）
 
-**契約**: `create_app(base_dir=".", db_path=None, auth_config=None, allow_insecure_local=False, scan_runner=None, static_dir=None, login_max_attempts=5, login_fail_delay=0.5, relay_upstream_url=None)` は `aiohttp.web.Application` を構築して返す（`relay_upstream_url` 省略時は環境変数 `WCM_RELAY_UPSTREAM_URL` を参照）。CLI エントリポイント `main(argv=None)` は `--host`（既定 `127.0.0.1`）、`--port`（既定 `8080`）、`--base-dir`（既定 `.`）、`--allow-insecure-local`、`--relay-upstream-url` を受け付ける。
+**契約**: `create_app(base_dir=".", db_path=None, auth_config=None, scan_runner=None, static_dir=None, login_max_attempts=5, login_fail_delay=0.5, relay_upstream_url=None, base_path=None)` は `aiohttp.web.Application` を構築して返す（`relay_upstream_url` 省略時は環境変数 `WCM_RELAY_UPSTREAM_URL`、`base_path` 省略時は `WCM_BASE_PATH` を参照）。CLI エントリポイント `main(argv=None)` は `--host`（既定 `127.0.0.1`）、`--port`（既定 `8080`）、`--base-dir`（既定 `.`）、`--base-path`、`--relay-upstream-url` を受け付ける。
 
 #### 起動検証・ミドルウェア・レート制限・I/O退避
 
-1. **フェイルクローズ起動チェック**: `not resolved_auth.is_configured` かつ `not allow_insecure_local` の場合、`create_app` は `ValueError` を送出して起動を拒否する。`main()` で `--allow-insecure-local` を指定した場合も、`--host` がループバック（`127.0.0.1`、`::1`、`localhost`）でなければ引数エラーで終了する。
+1. **フェイルクローズ起動チェック**: `not resolved_auth.is_configured` の場合、`create_app` は常に `ValueError` を送出して起動を拒否する（無認証モードは無効）。
 2. **起動時ジョブリカバリとシャットダウン制御**: `create_app` 内で `SQLiteStateStore` 初期化直後に `fail_interrupted_jobs()` を呼び出し、前回異常終了等で `queued` / `running` のまま残ったジョブを `failed` へ確定させる。`on_shutdown` では `_BackgroundTasks.cancel_all()` により実行中バックグラウンドスキャンタスクをキャンセルし完了を待機する。
 3. **認証ミドルウェア（`_auth_middleware`）**:
-   - 公開ルート（`GET /api/health`、`POST /api/auth/login`）および `/api` プレフィックス以外のパス（SPA 静的配信）はトークン検証をスキップする。
-   - `--allow-insecure-local` 等で `not auth.is_configured` の場合は `AUTH_SUBJECT_KEY = "local-dev"` を設定して通過させる。
-   - 認証有効時は `Authorization: Bearer <token>` を抽出し `verify_bearer_token` で検証。無効時は `401 {"error": "unauthorized"}` を返す。
+   - 公開ルート（`GET /api/health`、`POST /api/auth/login`）および `/api`・`/relay` プレフィックス以外のパス（SPA 静的配信）はトークン検証をスキップする。
+   - 未構成時も含め、上記以外の API / relay リクエストは `Authorization: Bearer <token>`（SSE `GET .../notifications` のみ `?token=` クエリ許可）を `verify_bearer_token` で検証し、無効時は `401 {"error": "unauthorized"}` を返す。
 4. **ログインレート制限（`_LoginRateLimiter`）**:
    - クライアント IP（`request.remote or "unknown"`）単位のスライディングウィンドウ（既定 `max_attempts=5`、`window_seconds=60.0`、`fail_delay_seconds=0.5`）。
    - ウィンドウ内の失敗回数が上限以上なら認証検証前に `429 rate_limited` と `Retry-After` ヘッダを返す。パスワード不一致時は失敗時刻を記録し、`fail_delay_seconds` スリープしてから `401 invalid_credentials` を返す。成功時はカウンタを `reset` する。
@@ -621,7 +620,7 @@ stateDiagram-v2
 | TR-028 | F-014 | `SQLiteStateStore` は空時のみ JSON から取込し、Web 更新後は `atomic_write_text` で `cheacker_url.json` へ書き出す |
 | TR-029 | F-014 | `try_create_running_job` は `BEGIN IMMEDIATE` により同一プロファイルの同時実行を防ぎ、`fail_interrupted_jobs` は起動時に未終了ジョブを `failed` へ回復する |
 | TR-030 | F-015 | `AuthConfig` は PBKDF2-HMAC-SHA256 パスワード検証と HMAC-SHA256 署名付きステートレストークンの有効期限・改ざん検証を行う |
-| TR-031 | F-016 | `create_app` は認証未設定かつ `allow_insecure_local=False` で起動拒否し、非ループバックの `--allow-insecure-local` を拒否する |
+| TR-031 | F-016 | `create_app` は認証未設定時に常に起動拒否し、無認証オプション（`--allow-insecure-local`）を受け付けない |
 | TR-032 | F-016 | 公開ルート以外の `/api/*` は有効な Bearer トークン無しで `401` を返し、ログイン連続失敗時は `429 Retry-After` を返す |
 | TR-033 | F-016 | プロファイル名検証・ファイル名検証・`is_relative_to` によりパストラバーサルと `sample` 参照・`mail.yaml` 露出を防止する |
 | TR-034 | F-016 | スキャン完了時に `sync_urls_from_json` で DB が更新され、ログ末尾取得・SPA 静的配信（`Cache-Control` / `X-Content-Type-Options: nosniff`）が仕様どおり動作する |
@@ -652,3 +651,4 @@ stateDiagram-v2
 | Rev.0.6 | 2026-11-26 | xzyozi | #89 に伴い、Full/Quick からの `make_tree` 呼び出し（`wait_for_load=False`・Quick は `include_children=False`・一括JS取得）を更新                                                           |
 | Rev.0.7 | 2026-11-29 | xzyozi | #104（ADR-003）に伴い、`sqlite_store`（F-014）・`web_api.auth`（F-015）・`web_api.server`（F-016）・`web/` UI ワークスペース（F-017）の詳細制御、REST API 契約、ジョブ状態遷移、機能テスト要件を追加 |
 | Rev.0.8 | 2026-12-01 | xzyozi | #112 の `mail.yaml` 任意化に伴う改訂履歴を追記。メール通知の有効判定を `User.email_enabled`（`User.notification_config` は dict 以外を空辞書として扱う）に集約し、`NotificationManager` もこれを参照するよう更新 |
+| Rev.0.9 | 2026-12-02 | xzyozi | `main()` のメール用一時ディレクトリを実行ごとの `tempfile.mkdtemp(prefix="wcm_temp_")` へ変更し、`web_api.server` から `--allow-insecure-local` 無認証起動オプションを削除して常時フェイルクローズ化 |
