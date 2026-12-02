@@ -1,8 +1,8 @@
 import "@testing-library/jest-dom/vitest";
 import { OpsApiClient, createMemoryTokenStore } from "@ops-ui/kit";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { WebCheackerConsole, resolveApiBaseUrl, resolveRelayUrl } from "../src/App.js";
+import { WebCheackerConsole, resolveApiBaseUrl, resolveRelayUrl, urlHostLabel } from "../src/App.js";
 
 function jsonRes(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -43,6 +43,11 @@ describe("WebCheackerConsole", () => {
         urls = [...urls, created];
         return jsonRes({ profile: "jav", item: created }, 201);
       }
+      if (url.includes("/api/profiles/jav/urls?url=") && method === "DELETE") {
+        const target = decodeURIComponent(url.split("?url=")[1] ?? "");
+        urls = urls.filter((row) => row.url !== target);
+        return jsonRes({ deleted: true });
+      }
       if (url.endsWith("/api/profiles/jav/config") && method === "GET") {
         return jsonRes({ profile: "jav", source: "common", config });
       }
@@ -80,6 +85,18 @@ describe("WebCheackerConsole", () => {
     fireEvent.change(screen.getByLabelText("追加する監視URL"), { target: { value: "https://example.com/added" } });
     fireEvent.click(screen.getByRole("button", { name: "URL を追加" }));
     expect(await screen.findByText("https://example.com/added")).toBeInTheDocument();
+
+    // カードをクリックすると詳細ドロワーにURL情報と削除操作が出る
+    fireEvent.click(screen.getByRole("button", { name: "https://example.com/added の詳細を開く" }));
+    const detail = await screen.findByRole("dialog", { name: "example.com" });
+    expect(within(detail).getByText("plane")).toBeInTheDocument();
+    expect(within(detail).getByText("main")).toBeInTheDocument();
+    fireEvent.click(within(detail).getByRole("button", { name: "この URL を削除" }));
+    await waitFor(() => {
+      expect(screen.queryByText("https://example.com/added")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByText("https://example.com/news")).toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole("button", { name: "設定 (config.yaml)" })[0]!);
     expect(await screen.findByLabelText("同時スキャン数 (worker_threads)")).toHaveValue(2);
@@ -155,6 +172,11 @@ describe("WebCheackerConsole", () => {
     await waitFor(() => {
       expect(screen.queryByText("Sync: API直結")).not.toBeInTheDocument();
     });
+  });
+
+  it("urlHostLabel はホスト名を返し、解析できないURLは元の文字列を返す", () => {
+    expect(urlHostLabel("https://example.com/news?page=2")).toBe("example.com");
+    expect(urlHostLabel("not a url")).toBe("not a url");
   });
 
   it("meta[name=wcm-base-path] からサブパス識別子のベースURLを解決できる", () => {
