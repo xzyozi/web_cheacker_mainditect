@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import traceback
 from typing import Any
@@ -539,9 +540,8 @@ async def main() -> None:
     config = user.config
     notification_manager = NotificationManager(user)
 
-    # 一時フォルダのクリーンアップ
-    temp_dir = config.get("screenshot", {}).get("temporary_dir", "temp_image")
-    _cleanup_temp_dir(temp_dir)
+    # 実行ごとに隔離された一時フォルダを作成する（設定値のパスは削除対象にしない）
+    temp_dir = tempfile.mkdtemp(prefix="wcm_temp_")
 
     try:
         util_str.ensure_file(user.data_file_path)

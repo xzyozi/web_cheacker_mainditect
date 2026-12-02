@@ -5,9 +5,9 @@ document_number: "WCM-BD-001"
 document_role: "normative"
 ssot_scope: "system_architecture"
 status: "draft"
-version: "0.8"
+version: "0.9"
 created_at: "2026-11-24"
-updated_at: "2026-12-01"
+updated_at: "2026-12-02"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Web更新チェッカーの目的・コンポーネント分離・責務境界・横断方針を、現行実装から逆起こしして明記し、改修時の設計のブレを防ぐため"
@@ -154,7 +154,7 @@ flowchart TD
         DB[("data/web_cheacker.db<br/>urls, scan_jobs, relay_*")]
         UserFiles[("users/名前/<br/>cheacker_url.json<br/>mail.yaml, config.yaml")]
         Images[("users/名前/data/images")]
-        Temp[("temp_image 一時")]
+        Temp[("実行時一時ディレクトリ (wcm_temp_*)")]
         Dom[("data/ドメイン.json")]
         Logs[("log/")]
     end
@@ -245,12 +245,12 @@ flowchart TD
 - **依存管理・パッケージマネージャーの正本**: Python は `pyproject.toml` と `uv.lock`（`uv` 推奨）。手順は [python_setup.md](../setup/python_setup.md) と [dependency_management.md](../setup/dependency_management.md)。Web UI は `web/package.json`（npm workspaces）および `libs/control-sync-ui/package.json`。
 - **外部依存ツール**: Chromium（`playwright install` で導入）。品質評価を使う場合のみ `quality` 追加依存（`scikit-learn`、`sentence-transformers`）が必要。閉域リモート公開には Tailscale（必要に応じ `tailscale serve`）を使用する。
 - **実行エントリポイントと運用起動**:
-  - **CLI 単体実行**: `python src/web-cheackerV3.py <ユーザー名>`（省略時 `jav`）。相対パス（`users/`、`log/`、`data/`、`temp_image`）はカレントディレクトリ基準で解決されるため、プロジェクトルートで実行する。Web API や環境変数は不要。
+  - **CLI 単体実行**: `python src/web-cheackerV3.py <ユーザー名>`（省略時 `jav`）。相対パス（`users/`、`log/`、`data/`）はカレントディレクトリ基準で解決されるため、プロジェクトルートで実行する（メール用一時画像は OS 一時ディレクトリ配下へ実行ごとに生成・削除）。Web API や環境変数は不要。
   - **Web UI ビルド（UI 同梱配信時）**: サブモジュール（`npm --prefix libs/control-sync-ui ci && npm --prefix libs/control-sync-ui run build`）を事前ビルドした上で、`npm --prefix web run build` により `web/dist/` を生成する（`aiohttp` が `web/dist/index.html` を検出して SPA を配信する）。
   - **Web API サーバー起動**: `PYTHONPATH=src python -m web_api.server --host 127.0.0.1 --port 8080`（既定ホスト `127.0.0.1`、ポート `8080`、ベースディレクトリ `.`）。閉域公開時は実行マシンをスリープさせない運用とし、`tailscale serve` 等でループバック上のサーバーを Tailnet へ公開する。
 - **必要な設定・環境変数**:
   - **設定ファイル**: `users/<名前>/mail.yaml`（`notification.type=email` の場合に必須。`none` の場合は不要）、`users/<名前>/config.yaml` または共通の `users/config.yaml`（任意）。
-  - **Web API 認証環境変数（`AuthConfig`）**: `WCM_AUTH_TOKEN`（静的 Bearer トークン）、`WCM_AUTH_PASSWORD`（平文ログインパスワード）または `WCM_AUTH_PASSWORD_HASH`（`pbkdf2_sha256$...` 形式のハッシュ推奨）の少なくとも1つが必須（未設定時は起動拒否。`--allow-insecure-local` はループバックホスト限定の開発時のみ許可）。再起動を跨いで署名付きトークンを維持する場合は `WCM_TOKEN_SECRET` を固定設定する（未設定時は起動ごとに乱数生成され、再起動で既発行トークンが失効する）。有効期限は `WCM_TOKEN_TTL_SECONDS`（既定 `86400` 秒、最小 `60` 秒）。
+  - **Web API 認証環境変数（`AuthConfig`）**: `WCM_AUTH_TOKEN`（静的 Bearer トークン）、`WCM_AUTH_PASSWORD`（平文ログインパスワード）または `WCM_AUTH_PASSWORD_HASH`（`pbkdf2_sha256$...` 形式のハッシュ推奨）の少なくとも1つが常に必須（未設定時は例外送出で起動拒否＝フェイルクローズ）。再起動を跨いで署名付きトークンを維持する場合は `WCM_TOKEN_SECRET` を固定設定する（未設定時は起動ごとに乱数生成され、再起動で既発行トークンが失効する）。有効期限は `WCM_TOKEN_TTL_SECONDS`（既定 `86400` 秒、最小 `60` 秒）。
   - **UI 接続・同期設定（任意）**: ビルド時環境変数 `VITE_API_BASE_URL`（未指定時は同一オリジン）、`VITE_RELAY_URL`（`@csu/relay` 接続先。未指定時はリレー無効の API 直結モード）。
 - **品質目標・品質ゲート**: NFR-007 を参照。実行条件と合格基準は環境・開発基盤仕様書（未作成）を正本とする。
 
@@ -338,3 +338,4 @@ flowchart TD
 | Rev.0.6 | 2026-11-26 | xzyozi | #89 に伴い、`make_tree` の重複 `networkidle` 待機解消（Full/Quick で `wait_for_load=False`）に合わせて待機時間最悪値を更新                                                                                 |
 | Rev.0.7 | 2026-11-29 | xzyozi | #104（ADR-003）に伴い、`cheacker_tool.html` の後継としての Web管理画面（`@ops-ui/kit`・`@wcm/web-cheacker`）・`aiohttp` Web API・フェイルクローズ Bearer 認証・Tailscale 閉域公開・`@csu/relay` 連携・SQLite 状態管理を全体構成・コンポーネント責務・運用前提・境界方針へ反映 |
 | Rev.0.8 | 2026-12-01 | xzyozi | #112 の `mail.yaml` 任意化（`notification.type` が `email` の場合のみ読込）に伴う設計書の改訂履歴を追記。あわせてメール通知の有効判定を `User.email_enabled` に集約し、`notification` が null など dict 以外でも起動時に落ちないよう変更                                      |
+| Rev.0.9 | 2026-12-02 | xzyozi | 一時画像保存先を実行ごとの隔離ディレクトリ（`wcm_temp_*`）へ変更し、`web_api.server` から無認証起動オプションを削除して常時フェイルクローズ化 |
