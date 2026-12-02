@@ -120,19 +120,26 @@ def _mock_playwright(monkeypatch, web_checker_module):
 
 @pytest.mark.asyncio
 async def test_main_cleans_temp_dir_when_save_screenshot_raises(tmp_path, monkeypatch, web_checker_module):
-    """`save_screenshot` が `temp_dir` 作成後に例外を送出しても `temp_dir` が確実に削除される。"""
+    """`save_screenshot` が例外を送出しても実行用一時フォルダが削除され、設定側パスは削除されない。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["web-cheackerV3.py", "jav"])
-    temp_dir = tmp_path / "temp_screenshots"
-    _setup_workspace(tmp_path, temp_dir)
+    configured_dir = tmp_path / "configured_dir_untouched"
+    configured_dir.mkdir(parents=True)
+    sentinel = configured_dir / "keep.txt"
+    sentinel.write_text("do-not-delete", encoding="utf-8")
+    _setup_workspace(tmp_path, configured_dir)
     mock_browser = _mock_playwright(monkeypatch, web_checker_module)
+
+    captured_dirs: list[Path] = []
 
     async def fake_process_url(url, index_num, data_manager, error_list, config, semaphore, browser):
         data_manager.df.at[index_num, "result_vl"] = "new_hash"
 
     async def fake_save_screenshot(browser, url_list, save_dir, width):
-        Path(save_dir).mkdir(parents=True, exist_ok=True)
-        (Path(save_dir) / "shot.png").write_bytes(b"png")
+        path_obj = Path(save_dir)
+        captured_dirs.append(path_obj)
+        assert path_obj != configured_dir
+        (path_obj / "shot.png").write_bytes(b"png")
         raise RuntimeError("screenshot failed")
 
     monkeypatch.setattr(web_checker_module, "process_url_async", fake_process_url)
@@ -141,30 +148,37 @@ async def test_main_cleans_temp_dir_when_save_screenshot_raises(tmp_path, monkey
     with pytest.raises(RuntimeError, match="screenshot failed"):
         await web_checker_module.main()
 
-    assert not temp_dir.exists()
+    assert len(captured_dirs) == 1
+    assert not captured_dirs[0].exists()
+    assert sentinel.read_text(encoding="utf-8") == "do-not-delete"
     mock_browser.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_main_cleans_temp_dir_when_notification_raises(tmp_path, monkeypatch, web_checker_module):
-    """通知送信中に例外が発生した場合も、作成済みの `temp_dir` が確実に削除される。"""
+    """通知送信中に例外が発生した場合も、実行用一時フォルダが確実に削除される。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["web-cheackerV3.py", "jav"])
-    temp_dir = tmp_path / "temp_screenshots"
-    _setup_workspace(tmp_path, temp_dir)
+    configured_dir = tmp_path / "configured_dir_untouched"
+    configured_dir.mkdir(parents=True)
+    _setup_workspace(tmp_path, configured_dir)
     mock_browser = _mock_playwright(monkeypatch, web_checker_module)
+
+    captured_dirs: list[Path] = []
 
     async def fake_process_url(url, index_num, data_manager, error_list, config, semaphore, browser):
         data_manager.df.at[index_num, "result_vl"] = "new_hash"
 
     async def fake_save_screenshot(browser, url_list, save_dir, width):
-        Path(save_dir).mkdir(parents=True, exist_ok=True)
-        shot = Path(save_dir) / "shot.png"
+        path_obj = Path(save_dir)
+        captured_dirs.append(path_obj)
+        shot = path_obj / "shot.png"
         shot.write_bytes(b"png")
         return [str(shot)]
 
     async def fake_send_update_notification(self, diff_urls, image_list):
-        assert temp_dir.is_dir()
+        assert len(captured_dirs) >= 1
+        assert captured_dirs[0].is_dir()
         raise RuntimeError("mail failed")
 
     monkeypatch.setattr(web_checker_module, "process_url_async", fake_process_url)
@@ -178,17 +192,20 @@ async def test_main_cleans_temp_dir_when_notification_raises(tmp_path, monkeypat
     with pytest.raises(RuntimeError, match="mail failed"):
         await web_checker_module.main()
 
-    assert not temp_dir.exists()
+    assert captured_dirs
+    assert not captured_dirs[0].exists()
+    assert configured_dir.is_dir()
     mock_browser.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_main_cleans_temp_dir_when_async_playwright_raises(tmp_path, monkeypatch, web_checker_module):
-    """`async_playwright` 内で例外が発生しても、前処理後の保護範囲としてクリーンアップが実行される。"""
+    """`async_playwright` 内で例外が発生しても実行ごとの一時フォルダのみ削除され、設定値パスは削除されない。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["web-cheackerV3.py", "jav"])
-    temp_dir = tmp_path / "temp_screenshots"
-    _setup_workspace(tmp_path, temp_dir)
+    configured_dir = tmp_path / "configured_dir_untouched"
+    configured_dir.mkdir(parents=True)
+    _setup_workspace(tmp_path, configured_dir)
 
     mock_playwright = MagicMock()
     mock_playwright.chromium.launch = AsyncMock(side_effect=RuntimeError("launch failed"))
@@ -209,8 +226,10 @@ async def test_main_cleans_temp_dir_when_async_playwright_raises(tmp_path, monke
     with pytest.raises(RuntimeError, match="launch failed"):
         await web_checker_module.main()
 
-    assert cleanup_calls == [str(temp_dir), str(temp_dir)]
-    assert not temp_dir.exists()
+    assert len(cleanup_calls) == 1
+    assert cleanup_calls[0] != str(configured_dir)
+    assert not Path(cleanup_calls[0]).exists()
+    assert configured_dir.is_dir()
 
 
 def _write_sample_data_file(file_path: Path) -> str:
