@@ -63,12 +63,6 @@ export const WEB_CHEACKER_CONFIG_SCHEMA: readonly ConfigSectionSchema[] = [
         description: "notification.type に関わらず差分URLを撮影・保存します。",
       },
       {
-        key: "temporary_dir",
-        label: "一時保存フォルダ (temporary_dir)",
-        type: "string",
-        defaultValue: "temp_image",
-      },
-      {
         key: "email_width",
         label: "メール添付画像の幅 px (email_width)",
         type: "number",

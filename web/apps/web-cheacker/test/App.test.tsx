@@ -11,6 +11,12 @@ function jsonRes(body: unknown, status = 200) {
   });
 }
 
+function createAuthenticatedClient(fetchImpl: typeof fetch): OpsApiClient {
+  const tokenStore = createMemoryTokenStore();
+  tokenStore.setToken("test-token");
+  return new OpsApiClient({ tokenStore, fetchImpl });
+}
+
 describe("WebCheackerConsole", () => {
   it("プロファイルURL一覧・URL追加・設定編集・スキャン実行がAPIと連動する", async () => {
     let urls = [
@@ -34,7 +40,8 @@ describe("WebCheackerConsole", () => {
       const url = typeof input === "string" ? input : input.toString();
       const method = init?.method ?? "GET";
 
-      if (url.endsWith("/api/health")) return jsonRes({ status: "ok", auth_configured: false });
+      if (url.endsWith("/api/health")) return jsonRes({ status: "ok", auth_configured: true });
+      if (url.endsWith("/api/auth/me")) return jsonRes({ subject: "operator" });
       if (url.endsWith("/api/profiles")) return jsonRes({ profiles: ["jav"] });
       if (url.endsWith("/api/profiles/jav/urls") && method === "GET") return jsonRes({ profile: "jav", urls });
       if (url.endsWith("/api/profiles/jav/urls") && method === "POST") {
@@ -77,7 +84,7 @@ describe("WebCheackerConsole", () => {
       return jsonRes({ error: "not_found" }, 404);
     });
 
-    const client = new OpsApiClient({ tokenStore: createMemoryTokenStore(), fetchImpl: fetchMock });
+    const client = createAuthenticatedClient(fetchMock);
     render(<WebCheackerConsole client={client} />);
 
     expect(await screen.findByText("https://example.com/news")).toBeInTheDocument();
@@ -118,7 +125,8 @@ describe("WebCheackerConsole", () => {
       const url = typeof input === "string" ? input : input.toString();
       const method = init?.method ?? "GET";
 
-      if (url.endsWith("/api/health")) return jsonRes({ status: "ok", auth_configured: false });
+      if (url.endsWith("/api/health")) return jsonRes({ status: "ok", auth_configured: true });
+      if (url.endsWith("/api/auth/me")) return jsonRes({ subject: "operator" });
       if (url.endsWith("/api/profiles")) return jsonRes({ profiles: ["jav"] });
       if (url.endsWith("/api/profiles/jav/urls") && method === "GET") return jsonRes({ profile: "jav", urls: [] });
       if (url.endsWith("/api/profiles/jav/urls") && method === "POST") {
@@ -129,7 +137,7 @@ describe("WebCheackerConsole", () => {
       return jsonRes({ error: "not_found" }, 404);
     });
 
-    const client = new OpsApiClient({ tokenStore: createMemoryTokenStore(), fetchImpl: fetchMock });
+    const client = createAuthenticatedClient(fetchMock);
     render(<WebCheackerConsole client={client} />);
 
     fireEvent.change(await screen.findByLabelText("追加する監視URL"), {
@@ -155,8 +163,9 @@ describe("WebCheackerConsole", () => {
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.endsWith("/api/health")) {
-        return jsonRes({ status: "ok", auth_configured: false, relay_enabled: true });
+        return jsonRes({ status: "ok", auth_configured: true, relay_enabled: true });
       }
+      if (url.endsWith("/api/auth/me")) return jsonRes({ subject: "operator" });
       if (url.endsWith("/api/profiles")) return jsonRes({ profiles: ["jav"] });
       if (url.endsWith("/api/profiles/jav/urls")) return jsonRes({ profile: "jav", urls: [] });
       if (url.endsWith("/api/profiles/jav/config")) return jsonRes({ profile: "jav", source: "default", config: {} });
@@ -164,7 +173,7 @@ describe("WebCheackerConsole", () => {
       return jsonRes({ error: "not_found" }, 404);
     });
 
-    const client = new OpsApiClient({ tokenStore: createMemoryTokenStore(), fetchImpl: fetchMock });
+    const client = createAuthenticatedClient(fetchMock);
     render(<WebCheackerConsole client={client} />);
 
     // relay_enabled=true の場合、Sync: API直結 ではなくリレー同期モードへ入る

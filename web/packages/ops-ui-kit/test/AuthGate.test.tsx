@@ -5,11 +5,13 @@ import { AuthGate } from "../src/auth/AuthGate.js";
 import { OpsApiClient, createMemoryTokenStore } from "../src/client/apiClient.js";
 
 describe("AuthGate", () => {
-  it("auth_configured=false の場合はログイン画面を出さず子要素を表示する", async () => {
+  it("auth_configured=false の場合でも無認証通過させずフェイルクローズする", async () => {
+    const tokenStore = createMemoryTokenStore();
+    tokenStore.setToken("stale-tok");
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(JSON.stringify({ status: "ok", auth_configured: false }), { status: 200 }));
-    const client = new OpsApiClient({ tokenStore: createMemoryTokenStore(), fetchImpl: fetchMock });
+    const client = new OpsApiClient({ tokenStore, fetchImpl: fetchMock });
 
     render(
       <AuthGate client={client} title="Console">
@@ -17,7 +19,11 @@ describe("AuthGate", () => {
       </AuthGate>,
     );
 
-    expect(await screen.findByText("Authorized: local-dev")).toBeInTheDocument();
+    expect(
+      await screen.findByText("サーバー側の認証設定が無効なため利用できません（フェイルクローズ）。"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Authorized:/)).not.toBeInTheDocument();
+    expect(tokenStore.getToken()).toBeNull();
   });
 
   it("パスワードログイン後にトークンを保存して子要素を描画する", async () => {
