@@ -2,8 +2,8 @@ import {
   AppShell,
   AuthGate,
   AuthImage,
-  type DataColumn,
-  DataListView,
+  type CardGridCard,
+  CardGridView,
   ImageLightboxModal,
   JobRunnerPanel,
   type LogFileMeta,
@@ -31,6 +31,15 @@ interface SyncSnapshotState {
 }
 
 const syncReducer = (state: SyncSnapshotState): SyncSnapshotState => state;
+
+/** カード見出し用にURLからホスト名を取り出す。解析できないURLはそのまま返す */
+export function urlHostLabel(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname || rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
 
 export interface WebCheackerConsoleProps {
   client: OpsApiClient;
@@ -208,68 +217,79 @@ function AuthenticatedConsole({
     }
   }, [api, selectedProfile]);
 
-  const urlColumns: readonly DataColumn<WatchedUrlRecord>[] = [
-    {
-      key: "url",
-      header: "URL",
-      render: (row) => (
-        <div>
-          <a href={row.url} target="_blank" rel="noreferrer" style={{ color: "var(--ops-accent)", wordBreak: "break-all" }}>
-            {row.url}
-          </a>
-          <div style={{ fontSize: 11.5, color: "var(--ops-muted)", marginTop: 4 }}>
-            種別: {row.web_page_type || "未判定"} / セレクタ: {row.css_selector_list.length} 件
-          </div>
-        </div>
-      ),
-    },
-    {
-      key: "updated",
-      header: "更新日時 / Full日時",
-      render: (row) => (
-        <div style={{ fontSize: 12 }}>
-          <div>更新: {row.updated_datetime || "-"}</div>
-          <div style={{ color: "var(--ops-muted)" }}>Full: {row.full_scan_datetime || "-"}</div>
-        </div>
-      ),
-    },
-    {
-      key: "image",
-      header: "スクリーンショット",
-      render: (row) =>
-        row.image_filename && selectedProfile ? (
+  const getUrlCard = (row: WatchedUrlRecord): CardGridCard => ({
+    title: urlHostLabel(row.url),
+    subtitle: row.url,
+    ariaLabel: `${row.url} の詳細を開く`,
+    chips: [row.web_page_type || "未判定"],
+    footer: `更新: ${row.updated_datetime || "-"}`,
+    media:
+      row.image_filename && selectedProfile ? (
+        <AuthImage client={client} srcPath={api.imagePath(selectedProfile, row.image_filename)} alt={row.url} />
+      ) : undefined,
+  });
+
+  const renderUrlDetail = (row: WatchedUrlRecord) => {
+    const imagePath = row.image_filename && selectedProfile ? api.imagePath(selectedProfile, row.image_filename) : null;
+    return (
+      <>
+        {imagePath ? (
           <button
             type="button"
             className="ops-btn"
             style={{ padding: 4 }}
-            onClick={() =>
-              setLightbox({
-                src: api.imagePath(selectedProfile, row.image_filename),
-                caption: row.url,
-              })
-            }
+            aria-label="スクリーンショットを拡大"
+            onClick={() => setLightbox({ src: imagePath, caption: row.url })}
           >
             <AuthImage
               client={client}
-              srcPath={api.imagePath(selectedProfile, row.image_filename)}
+              srcPath={imagePath}
               alt={row.url}
-              style={{ width: 96, height: 60, objectFit: "cover", borderRadius: 4, display: "block" }}
+              style={{ width: "100%", maxHeight: 320, objectFit: "cover", objectPosition: "top", borderRadius: 6, display: "block" }}
             />
           </button>
         ) : (
-          <span style={{ fontSize: 12, color: "var(--ops-muted)" }}>なし</span>
-        ),
-    },
-    {
-      key: "actions",
-      header: "操作",
-      render: (row) => (
-        <button type="button" className="ops-btn ops-btn-danger" onClick={() => void handleDeleteUrl(row.url)}>
-          削除
-        </button>
-      ),
-    },
-  ];
+          <div style={{ fontSize: 13, color: "var(--ops-muted)" }}>スクリーンショットなし</div>
+        )}
+        <dl className="ops-cg-detail-list">
+          <dt>URL</dt>
+          <dd>
+            <a href={row.url} target="_blank" rel="noreferrer" style={{ color: "var(--ops-accent)" }}>
+              {row.url}
+            </a>
+          </dd>
+          <dt>ページ種別</dt>
+          <dd>{row.web_page_type || "未判定"}</dd>
+          <dt>更新日時</dt>
+          <dd>{row.updated_datetime || "-"}</dd>
+          <dt>Full日時</dt>
+          <dd>{row.full_scan_datetime || "-"}</dd>
+          <dt>登録日時</dt>
+          <dd>{row.created_at || "-"}</dd>
+          <dt>セレクタ</dt>
+          <dd>
+            {row.css_selector_list.length === 0 ? (
+              "なし"
+            ) : (
+              <ul style={{ margin: 0, paddingLeft: 18 }}>
+                {row.css_selector_list.map((selector) => (
+                  <li key={selector}>
+                    <code>{selector}</code>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </dd>
+        </dl>
+        {urlError && <div className="ops-alert ops-alert-error">{urlError}</div>}
+        <div>
+          <button type="button" className="ops-btn ops-btn-danger" onClick={() => void handleDeleteUrl(row.url)}>
+            この URL を削除
+          </button>
+        </div>
+      </>
+    );
+  };
 
   return (
     <AppShell
@@ -304,28 +324,35 @@ function AuthenticatedConsole({
     >
       {activeNav === "urls" && (
         <div>
-          <form className="ops-card" onSubmit={handleAddUrl} style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <input
-              type="url"
-              className="ops-input"
-              style={{ flex: 1, minWidth: 240 }}
-              value={newUrl}
-              onChange={(e) => setNewUrl(e.target.value)}
-              placeholder="https://example.com/news"
-              aria-label="追加する監視URL"
-            />
-            <button type="submit" className="ops-btn ops-btn-primary" disabled={addingUrl || !selectedProfile}>
-              {addingUrl ? "追加中..." : "URL を追加"}
-            </button>
-          </form>
           {urlError && <div className="ops-alert ops-alert-error">{urlError}</div>}
-          <DataListView
+          <CardGridView
             items={urls}
-            columns={urlColumns}
             getKey={(item) => item.url}
             getSearchText={(item) => `${item.url} ${item.web_page_type} ${item.css_selector_list.join(" ")}`}
+            getCard={getUrlCard}
+            renderDetail={renderUrlDetail}
+            getDetailTitle={(item) => urlHostLabel(item.url)}
+            columns={4}
+            panelTitle="検索・URL追加"
+            collapseStorageKey="wcm.urls.panelCollapsed"
             searchPlaceholder="URL やページ種別で検索..."
             emptyMessage="監視対象 URL が登録されていません"
+            panelExtra={
+              <form onSubmit={handleAddUrl} style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <input
+                  type="url"
+                  className="ops-input"
+                  style={{ flex: 1, minWidth: 240 }}
+                  value={newUrl}
+                  onChange={(e) => setNewUrl(e.target.value)}
+                  placeholder="https://example.com/news"
+                  aria-label="追加する監視URL"
+                />
+                <button type="submit" className="ops-btn ops-btn-primary" disabled={addingUrl || !selectedProfile}>
+                  {addingUrl ? "追加中..." : "URL を追加"}
+                </button>
+              </form>
+            }
           />
         </div>
       )}
