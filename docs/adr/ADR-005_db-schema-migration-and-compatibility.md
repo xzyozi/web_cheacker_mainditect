@@ -4,10 +4,10 @@ document_type: "architecture_decision_record"
 document_number: "ADR-005"
 document_role: "rationale"
 ssot_scope: "decision_rationale"
-status: "proposed"
-version: "1.0"
+status: "accepted"
+version: "1.1"
 created_at: "2026-12-02"
-updated_at: "2026-12-02"
+updated_at: "2026-12-03"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "SQLite のスキーマを変えるときの移行の流し方と、前の版との互換の決まりを記録し、これから先のスキーマ変更のたびに参照できるようにするため"
@@ -21,12 +21,12 @@ related_documents:
 
 # ADR-005: DB スキーマの移行と、前の版との互換の決まり
 
-| 項目           | 内容                 |
-| :------------- | :------------------- |
-| ステータス     | proposed             |
-| 決定日         | 未定（承認時に記入） |
-| 決定者・承認者 | xzyozi               |
-| 置換元ADR      | なし                 |
+| 項目           | 内容       |
+| :------------- | :--------- |
+| ステータス     | accepted   |
+| 決定日         | 2026-12-03 |
+| 決定者・承認者 | xzyozi     |
+| 置換元ADR      | なし       |
 
 ## 1. 背景・課題
 
@@ -168,3 +168,4 @@ related_documents:
 | 版数    | 改訂日     | 変更者 | 変更内容・変更理由 (Why)                                                             |
 | :------ | :--------- | :----- | :----------------------------------------------------------------------------------- |
 | Rev.1.0 | 2026-12-02 | xzyozi | ADR-004 の実装で必要になる DB の移行と、前の版との互換の決まりを記録するため新規作成 |
+| Rev.1.1 | 2026-12-03 | xzyozi | レビューで承認されたため、ステータスを accepted にし、決定日を記入                   |

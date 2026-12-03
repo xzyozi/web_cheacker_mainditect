@@ -4,10 +4,10 @@ document_type: "architecture_decision_record"
 document_number: "ADR-004"
 document_role: "rationale"
 ssot_scope: "decision_rationale"
-status: "proposed"
-version: "1.0"
+status: "accepted"
+version: "1.1"
 created_at: "2026-12-02"
-updated_at: "2026-12-02"
+updated_at: "2026-12-03"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "複数の端末で管理画面を使うにあたり、業務データの正本と書き手、変更の配信、スキャンのジョブの持ち主、閉域公開の認証の方針と理由を記録し、ADR-003 を置き換えるため"
@@ -23,12 +23,12 @@ related_documents:
 
 # ADR-004: 管理画面の業務データの正本と変更の配信、閉域公開の認証（ADR-003 の後継）
 
-| 項目           | 内容                 |
-| :------------- | :------------------- |
-| ステータス     | proposed             |
-| 決定日         | 未定（承認時に記入） |
-| 決定者・承認者 | xzyozi               |
-| 置換元ADR      | ADR-003              |
+| 項目           | 内容       |
+| :------------- | :--------- |
+| ステータス     | accepted   |
+| 決定日         | 2026-12-03 |
+| 決定者・承認者 | xzyozi     |
+| 置換元ADR      | ADR-003    |
 
 ## 1. 背景・課題
 
@@ -201,3 +201,4 @@ related_documents:
 | 版数    | 改訂日     | 変更者 | 変更内容・変更理由 (Why)                                                                   |
 | :------ | :--------- | :----- | :----------------------------------------------------------------------------------------- |
 | Rev.1.0 | 2026-12-02 | xzyozi | 複数の端末で管理画面を使う要求に対する設計の決定を記録し、ADR-003 を置き換えるため新規作成 |
+| Rev.1.1 | 2026-12-03 | xzyozi | レビューで承認されたため、ステータスを accepted にし、決定日を記入                         |
