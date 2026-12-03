@@ -15,77 +15,11 @@ from typing import Any
 from urllib.parse import urlparse
 import uuid
 
+from .migration import ensure_database
+
 logger = logging.getLogger(__name__)
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
-
-SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS urls (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    profile TEXT NOT NULL,
-    url TEXT NOT NULL,
-    run_code TEXT NOT NULL DEFAULT '',
-    result_vl TEXT NOT NULL DEFAULT '',
-    updated_datetime TEXT NOT NULL DEFAULT '',
-    full_scan_datetime TEXT NOT NULL DEFAULT '',
-    css_selector_list TEXT NOT NULL DEFAULT '[]',
-    web_page_type TEXT NOT NULL DEFAULT '',
-    image_filename TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    UNIQUE(profile, url)
-);
-
-CREATE INDEX IF NOT EXISTS idx_urls_profile ON urls (profile);
-
-CREATE TABLE IF NOT EXISTS scan_jobs (
-    id TEXT PRIMARY KEY,
-    profile TEXT NOT NULL,
-    status TEXT NOT NULL,
-    trigger_source TEXT NOT NULL,
-    started_at TEXT NOT NULL,
-    finished_at TEXT NOT NULL DEFAULT '',
-    exit_code INTEGER,
-    error_message TEXT NOT NULL DEFAULT '',
-    summary_json TEXT NOT NULL DEFAULT '{}'
-);
-
-CREATE INDEX IF NOT EXISTS idx_scan_jobs_profile_started
-    ON scan_jobs (profile, started_at DESC);
-
-CREATE TABLE IF NOT EXISTS relay_rooms (
-    room_key TEXT PRIMARY KEY,
-    state_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS relay_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    room_key TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    payload_json TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    UNIQUE(room_key, seq)
-);
-
-CREATE TABLE IF NOT EXISTS relay_control_responses (
-    room_key TEXT NOT NULL,
-    request_id TEXT NOT NULL,
-    control_seq INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL,
-    PRIMARY KEY (room_key, request_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_relay_control_responses_expires
-    ON relay_control_responses (expires_at);
-
-CREATE TABLE IF NOT EXISTS relay_event_dedup (
-    room_key TEXT NOT NULL,
-    target_id TEXT NOT NULL,
-    event_id TEXT NOT NULL,
-    event_seq INTEGER NOT NULL,
-    PRIMARY KEY (room_key, target_id, event_id)
-);
-"""
 
 
 class InvalidUrlError(ValueError):
@@ -293,9 +227,9 @@ class SQLiteStateStore:
         return conn
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.executescript(SCHEMA_SQL)
+        # 表を作る前にスキーマの版を確認する。古い DB・互換でない DB は例外で止まる（ADR-005）
+        with closing(self._connect()) as conn:
+            ensure_database(conn, self.db_path)
 
     def _insert_url_row(
         self,

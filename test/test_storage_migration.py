@@ -1,0 +1,386 @@
+"""DB スキーマの版管理・移行・前の版との互換判定（ADR-005）のテスト。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+import sqlite3
+import threading
+
+import pytest
+
+from storage import (
+    SCHEMA_VERSION,
+    MigrationBlockedError,
+    SchemaIncompatibleError,
+    SchemaMigrationRequiredError,
+    SQLiteStateStore,
+    migrate_database,
+)
+from storage.migrate_cli import main as migrate_cli_main
+import storage.migration as migration
+from storage.migration import BASELINE_STATEMENTS, Migration
+from web_api import server
+
+NOW = datetime(2026, 12, 3, 1, 2, 3, tzinfo=timezone.utc)
+
+
+def _make_legacy_db(path: Path, *, running_jobs: int = 0) -> None:
+    """版を記録する前（user_version=0）の DB を作る。"""
+    conn = sqlite3.connect(str(path))
+    try:
+        for statement in BASELINE_STATEMENTS:
+            conn.execute(statement)
+        conn.execute(
+            "INSERT INTO urls (profile, url, result_vl, created_at) VALUES ('jav', 'https://example.com/a', 'h1', 't')"
+        )
+        for i in range(running_jobs):
+            conn.execute(
+                "INSERT INTO scan_jobs (id, profile, status, trigger_source, started_at) "
+                "VALUES (?, 'jav', 'running', 'web', ?)",
+                (f"job-{i}", f"2026-12-0{i + 1}T00:00:00Z"),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _read(path: Path, sql: str) -> list[tuple]:
+    conn = sqlite3.connect(str(path))
+    try:
+        return conn.execute(sql).fetchall()
+    finally:
+        conn.close()
+
+
+def _tables(path: Path) -> set[str]:
+    return {r[0] for r in _read(path, "SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def _set_version(path: Path, version: int, mark: int | None) -> None:
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute(f"PRAGMA user_version = {version}")
+        if mark is None:
+            conn.execute("DROP TABLE IF EXISTS schema_meta")
+        else:
+            conn.execute(
+                "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('min_compatible_version', ?)", (str(mark),)
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_migrations_are_contiguous_and_marks_never_exceed_version():
+    versions = [m.version for m in migration.MIGRATIONS]
+    assert versions == list(range(1, len(versions) + 1))
+    assert SCHEMA_VERSION == versions[-1]
+    assert all(1 <= m.min_compatible_version <= m.version for m in migration.MIGRATIONS)
+    marks = [m.min_compatible_version for m in migration.MIGRATIONS]
+    assert marks == sorted(marks)
+
+
+def test_new_database_is_created_at_latest_version(tmp_path):
+    db = tmp_path / "data" / "state.db"
+    SQLiteStateStore(db)
+
+    assert _read(db, "PRAGMA user_version") == [(SCHEMA_VERSION,)]
+    assert {"urls", "scan_jobs", "schema_meta"} <= _tables(db)
+    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [("1",)]
+    assert _read(db, "PRAGMA journal_mode") == [("wal",)]
+    # 2回目以降は何も変えずに開ける
+    SQLiteStateStore(db)
+    assert _read(db, "PRAGMA user_version") == [(SCHEMA_VERSION,)]
+
+
+def test_empty_file_is_treated_as_new_database(tmp_path):
+    db = tmp_path / "state.db"
+    db.write_bytes(b"")
+    SQLiteStateStore(db)
+    assert _read(db, "PRAGMA user_version") == [(SCHEMA_VERSION,)]
+
+
+def test_concurrent_open_of_new_database_creates_schema_once(tmp_path):
+    db = tmp_path / "state.db"
+    errors: list[BaseException] = []
+    barrier = threading.Barrier(6)
+
+    def _open() -> None:
+        try:
+            barrier.wait()
+            SQLiteStateStore(db)
+        except Exception as exc:  # noqa: BLE001 - スレッド内の失敗を集めて主スレッドで検証する
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_open) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert _read(db, "PRAGMA user_version") == [(SCHEMA_VERSION,)]
+
+
+def test_legacy_database_is_not_opened_and_is_left_untouched(tmp_path):
+    db = tmp_path / "state.db"
+    _make_legacy_db(db)
+
+    with pytest.raises(SchemaMigrationRequiredError) as excinfo:
+        SQLiteStateStore(db)
+
+    assert excinfo.value.exit_code == migration.EXIT_MIGRATION_REQUIRED
+    assert "storage.migrate_cli" in str(excinfo.value)
+    assert _read(db, "PRAGMA user_version") == [(0,)]
+    assert "schema_meta" not in _tables(db)
+
+
+def test_migrate_legacy_database_takes_backup_and_keeps_data(tmp_path):
+    db = tmp_path / "state.db"
+    _make_legacy_db(db)
+
+    report = migrate_database(db, now=NOW)
+
+    assert (report.from_version, report.to_version) == (0, SCHEMA_VERSION)
+    assert not report.created and not report.up_to_date
+    assert report.min_compatible_version == 1
+    assert report.backup_path is not None
+    assert report.backup_path.name == "state.db.bak-20261203T010203Z"
+    # バックアップは移行前の内容（版 0、schema_meta なし）
+    assert _read(report.backup_path, "PRAGMA user_version") == [(0,)]
+    assert "schema_meta" not in _tables(report.backup_path)
+    assert _read(report.backup_path, "SELECT url FROM urls") == [("https://example.com/a",)]
+    # 移行後の DB はデータを保ったまま開ける
+    assert _read(db, "PRAGMA user_version") == [(SCHEMA_VERSION,)]
+    store = SQLiteStateStore(db)
+    assert [r["url"] for r in store.list_urls("jav")] == ["https://example.com/a"]
+
+
+def test_second_backup_in_same_second_does_not_overwrite(tmp_path):
+    db = tmp_path / "state.db"
+    _make_legacy_db(db)
+    (tmp_path / "state.db.bak-20261203T010203Z").write_text("existing", encoding="utf-8")
+
+    report = migrate_database(db, now=NOW)
+
+    assert report.backup_path is not None
+    assert report.backup_path.name == "state.db.bak-20261203T010203Z-1"
+    assert (tmp_path / "state.db.bak-20261203T010203Z").read_text(encoding="utf-8") == "existing"
+
+
+def test_dry_run_reports_plan_and_changes_nothing(tmp_path):
+    db = tmp_path / "state.db"
+    _make_legacy_db(db)
+    before = db.read_bytes()
+
+    report = migrate_database(db, dry_run=True, now=NOW)
+
+    assert report.dry_run and report.backup_path is None
+    assert report.applied == [f"版 1: {migration.MIGRATIONS[0].description}"]
+    assert _read(db, "PRAGMA user_version") == [(0,)]
+    assert "schema_meta" not in _tables(db)
+    assert list(tmp_path.glob("*.bak-*")) == []
+    assert db.read_bytes() == before
+
+
+def test_up_to_date_database_needs_no_migration_and_no_backup(tmp_path):
+    db = tmp_path / "state.db"
+    SQLiteStateStore(db)
+
+    report = migrate_database(db, now=NOW)
+
+    assert report.up_to_date and report.backup_path is None
+    assert list(tmp_path.glob("*.bak-*")) == []
+
+
+def test_migrate_creates_latest_schema_for_empty_database_without_backup(tmp_path):
+    db = tmp_path / "state.db"
+    db.write_bytes(b"")
+
+    report = migrate_database(db, now=NOW)
+
+    assert report.created and report.backup_path is None
+    assert _read(db, "PRAGMA user_version") == [(SCHEMA_VERSION,)]
+
+
+def test_migrate_missing_database_is_an_error(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        migrate_database(tmp_path / "missing.db")
+
+
+def test_unfinished_jobs_block_migration_until_confirmed(tmp_path):
+    db = tmp_path / "state.db"
+    _make_legacy_db(db, running_jobs=2)
+
+    with pytest.raises(MigrationBlockedError) as excinfo:
+        migrate_database(db, now=NOW)
+
+    assert excinfo.value.exit_code == migration.EXIT_MIGRATION_BLOCKED
+    assert [j["id"] for j in excinfo.value.running_jobs] == ["job-0", "job-1"]
+    # 止まったときは、DB もバックアップも変わらない
+    assert _read(db, "PRAGMA user_version") == [(0,)]
+    assert list(tmp_path.glob("*.bak-*")) == []
+
+    report = migrate_database(db, confirm_fail_running_jobs=True, now=NOW)
+
+    assert report.failed_jobs == 2
+    rows = _read(db, "SELECT status, finished_at, error_message FROM scan_jobs ORDER BY id")
+    assert [r[0] for r in rows] == ["failed", "failed"]
+    assert rows[0][1] == "2026-12-03T01:02:03Z"
+    assert "運用者の確認" in rows[0][2]
+    # バックアップは、failed にする前の内容
+    assert report.backup_path is not None
+    assert _read(report.backup_path, "SELECT DISTINCT status FROM scan_jobs") == [("running",)]
+
+
+def test_dry_run_reports_blocking_jobs_without_raising(tmp_path):
+    db = tmp_path / "state.db"
+    _make_legacy_db(db, running_jobs=1)
+
+    report = migrate_database(db, dry_run=True, now=NOW)
+
+    assert report.blocked and len(report.running_jobs) == 1
+    assert _read(db, "SELECT status FROM scan_jobs") == [("running",)]
+
+
+def test_newer_database_with_compatible_mark_opens(tmp_path):
+    db = tmp_path / "state.db"
+    SQLiteStateStore(db)
+    _set_version(db, SCHEMA_VERSION + 1, SCHEMA_VERSION)
+
+    store = SQLiteStateStore(db)
+
+    assert store.list_urls("jav") == []
+    # 新しい版の DB は、古いコードの移行のコマンドでは何も変えない
+    assert migrate_database(db, now=NOW).up_to_date
+
+
+def test_newer_database_with_incompatible_mark_is_refused(tmp_path):
+    db = tmp_path / "state.db"
+    SQLiteStateStore(db)
+    _set_version(db, SCHEMA_VERSION + 2, SCHEMA_VERSION + 1)
+
+    with pytest.raises(SchemaIncompatibleError) as excinfo:
+        SQLiteStateStore(db)
+
+    assert excinfo.value.exit_code == migration.EXIT_SCHEMA_INCOMPATIBLE
+    with pytest.raises(SchemaIncompatibleError):
+        migrate_database(db, now=NOW)
+
+
+def test_versioned_database_without_schema_meta_is_refused(tmp_path):
+    db = tmp_path / "state.db"
+    SQLiteStateStore(db)
+    _set_version(db, SCHEMA_VERSION, None)
+
+    with pytest.raises(SchemaIncompatibleError, match="schema_meta"):
+        SQLiteStateStore(db)
+
+
+def test_unknown_tables_and_columns_do_not_break_current_code(tmp_path):
+    db = tmp_path / "state.db"
+    SQLiteStateStore(db)
+    conn = sqlite3.connect(str(db))
+    try:
+        conn.execute("CREATE TABLE future_table (id INTEGER PRIMARY KEY, note TEXT)")
+        conn.execute("ALTER TABLE urls ADD COLUMN future_column TEXT")
+        conn.execute("ALTER TABLE scan_jobs ADD COLUMN heartbeat_at TEXT")
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = SQLiteStateStore(db)
+    created = store.add_url("jav", "https://example.com/new")
+    job = store.try_create_running_job("jav")
+    store.finish_job(job["id"], "succeeded", exit_code=0)
+
+    assert created["url"] == "https://example.com/new"
+    assert [r["url"] for r in store.list_urls("jav")] == ["https://example.com/new"]
+    assert store.get_job(job["id"])["status"] == "succeeded"
+
+
+@pytest.fixture
+def staged_migrations(monkeypatch):
+    """版 2（互換の印は 1 のまま）と版 3（互換の印を 3 へ上げる）を足した状態にする。"""
+    steps = (
+        *migration.MIGRATIONS,
+        Migration(2, "urls に note 列を足す", 1, ("ALTER TABLE urls ADD COLUMN note TEXT",)),
+        Migration(3, "互換でない変更", 3, ("CREATE TABLE IF NOT EXISTS incompatible_change (id INTEGER PRIMARY KEY)",)),
+    )
+    monkeypatch.setattr(migration, "MIGRATIONS", steps)
+    monkeypatch.setattr(migration, "SCHEMA_VERSION", 3)
+    return steps
+
+
+def test_compatibility_mark_rises_only_for_incompatible_changes_and_never_falls(tmp_path, staged_migrations):
+    db = tmp_path / "state.db"
+    _make_legacy_db(db)
+
+    report = migrate_database(db, now=NOW)
+
+    assert report.applied == [f"版 {m.version}: {m.description}" for m in staged_migrations]
+    assert report.min_compatible_version == 3
+    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [("3",)]
+
+    # 印を下げる移行が続いても、印は下がらない
+    conn = sqlite3.connect(str(db))
+    conn.execute("PRAGMA user_version = 2")
+    conn.commit()
+    conn.close()
+    migrate_database(db, now=NOW)
+    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [("3",)]
+
+
+def test_compatible_step_keeps_mark_and_older_code_still_opens(tmp_path, monkeypatch):
+    db = tmp_path / "state.db"
+    SQLiteStateStore(db)  # 版 1
+    steps = (
+        *migration.MIGRATIONS,
+        Migration(2, "urls に note 列を足す", 1, ("ALTER TABLE urls ADD COLUMN note TEXT",)),
+    )
+    monkeypatch.setattr(migration, "MIGRATIONS", steps)
+    monkeypatch.setattr(migration, "SCHEMA_VERSION", 2)
+    with pytest.raises(SchemaMigrationRequiredError):
+        SQLiteStateStore(db)
+    migrate_database(db, now=NOW)
+    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [("1",)]
+
+    # 版 1 のコードに戻しても、印が 1 なので開ける
+    monkeypatch.setattr(migration, "MIGRATIONS", steps[:1])
+    monkeypatch.setattr(migration, "SCHEMA_VERSION", 1)
+    SQLiteStateStore(db)
+
+
+def test_cli_dry_run_run_and_error_codes(tmp_path, capsys):
+    db = tmp_path / "state.db"
+    _make_legacy_db(db, running_jobs=1)
+
+    assert migrate_cli_main(["--db", str(db), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "ドライラン" in out and "--confirm-fail-running-jobs" in out
+    assert _read(db, "PRAGMA user_version") == [(0,)]
+
+    assert migrate_cli_main(["--db", str(db)]) == migration.EXIT_MIGRATION_BLOCKED
+    assert "未終了のスキャンジョブ" in capsys.readouterr().err
+
+    assert migrate_cli_main(["--db", str(db), "--confirm-fail-running-jobs"]) == 0
+    out = capsys.readouterr().out
+    assert "failed にしました" in out and "バックアップ" in out and "移行が完了しました" in out
+
+    assert migrate_cli_main(["--db", str(db)]) == 0
+    assert "移行は不要" in capsys.readouterr().out
+    assert migrate_cli_main(["--db", str(tmp_path / "missing.db")]) == 1
+
+
+def test_server_main_stops_with_migration_exit_code_for_legacy_database(tmp_path, monkeypatch, capsys):
+    (tmp_path / "data").mkdir()
+    _make_legacy_db(tmp_path / "data" / "web_cheacker.db")
+    monkeypatch.setenv("WCM_AUTH_TOKEN", "test-token")
+    monkeypatch.delenv("WCM_RELAY_UPSTREAM_URL", raising=False)
+
+    with pytest.raises(SystemExit) as excinfo:
+        server.main(["--base-dir", str(tmp_path)])
+
+    assert excinfo.value.code == migration.EXIT_MIGRATION_REQUIRED
+    assert "storage.migrate_cli" in capsys.readouterr().err
