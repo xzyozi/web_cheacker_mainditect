@@ -41,3 +41,41 @@ def test_password_hash_verification_and_signed_token_lifecycle():
     # 改ざん
     tampered = token[:-2] + ("AA" if not token.endswith("AA") else "BB")
     assert cfg.verify_bearer_token(tampered, now=1200.0) is None
+
+
+def test_hash_cli_outputs_valid_env_lines_and_hash_only(monkeypatch, capsys):
+    import io
+
+    from web_api import hash_cli
+
+    monkeypatch.setattr("sys.stdin", io.StringIO("my-secret-pw\n"))
+    assert hash_cli.main(["--stdin"]) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line and not line.startswith("#")]
+    assert len(lines) == 2
+    assert lines[0].startswith("WCM_AUTH_PASSWORD_HASH='pbkdf2_sha256$200000$")
+    assert lines[0].endswith("'")
+    assert lines[1].startswith("WCM_TOKEN_SECRET='")
+    assert lines[1].endswith("'")
+    generated_hash = lines[0].split("=", 1)[1][1:-1]
+    assert AuthConfig(password_hash=generated_hash).verify_password("my-secret-pw") is True
+
+    monkeypatch.setattr("sys.stdin", io.StringIO("another-pw\n"))
+    assert hash_cli.main(["--stdin", "--hash-only"]) == 0
+    hash_only = capsys.readouterr().out.strip()
+    assert hash_only.startswith("pbkdf2_sha256$200000$")
+    assert AuthConfig(password_hash=hash_only).verify_password("another-pw") is True
+
+
+def test_hash_cli_rejects_mismatch_and_empty_password(monkeypatch, capsys):
+    import io
+
+    from web_api import hash_cli
+
+    answers = iter(["pw1", "pw2"])
+    monkeypatch.setattr("getpass.getpass", lambda _prompt: next(answers))
+    assert hash_cli.main([]) == 1
+    assert "一致しません" in capsys.readouterr().err
+
+    monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
+    assert hash_cli.main(["--stdin"]) == 1
+    assert "空のパスワード" in capsys.readouterr().err

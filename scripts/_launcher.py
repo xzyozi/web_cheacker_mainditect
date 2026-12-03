@@ -85,6 +85,8 @@ def build_command(
         return [py, str(root_dir / "src" / "web-cheackerV3.py"), *args]
     if subcommand == "migrate":
         return [py, "-m", "storage.migrate_cli", *args]
+    if subcommand == "gen-hash":
+        return [py, "-m", "web_api.hash_cli", *args]
     if subcommand == "web":
         wants_help = any(arg in ("-h", "--help") for arg in args)
         if not wants_help and not any(env.get(key) for key in _AUTH_KEYS):
@@ -108,7 +110,7 @@ def build_command(
 def main(argv: list[str] | None = None) -> int:
     raw_args = sys.argv[1:] if argv is None else argv
     if not raw_args:
-        print("使い方: _launcher.py <web|scan|migrate> [引数...]", file=sys.stderr)
+        print("使い方: _launcher.py <web|scan|migrate|gen-hash> [引数...]", file=sys.stderr)
         return 2
     subcommand, rest = raw_args[0], raw_args[1:]
     root_dir = Path(__file__).resolve().parent.parent
