@@ -5,7 +5,7 @@ document_number: "WCM-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "draft"
-version: "0.10"
+version: "0.11"
 created_at: "2026-11-24"
 updated_at: "2026-12-03"
 author: "xzyozi"
@@ -16,7 +16,9 @@ related_documents:
   - "WCM-BD-001 基本設計書正本（相対パス: ./WCM-BD-001_基本設計書.md）"
   - "WCM-DS-001 データ構造仕様書正本（相対パス: ./WCM-DS-001_データ構造仕様書.md）"
   - "ADR-002 例外処理方針とRuff BLE/B適用基準（相対パス: ../adr/ADR-002_exception-handling-policy.md）"
-  - "ADR-003 Web管理画面の閉域公開方式・control-sync-ui連携・SQLite部分移行（相対パス: ../adr/ADR-003_web-ui-control-sync-and-sqlite.md）"
+  - "ADR-003 Web管理画面の閉域公開方式・control-sync-ui連携・SQLite部分移行。ADR-004 で置換（相対パス: ../adr/ADR-003_web-ui-control-sync-and-sqlite.md）"
+  - "ADR-004 管理画面の業務データの正本と変更の配信、閉域公開の認証（相対パス: ../adr/ADR-004_web-ui-data-ownership-and-change-notification.md）"
+  - "ADR-005 DB スキーマの移行と、前の版との互換の決まり（相対パス: ../adr/ADR-005_db-schema-migration-and-compatibility.md）"
   - "content_extractor モジュール 詳細テスト設計書（相対パス: ../test/test_design_content_extractor.md）"
 ---
 
@@ -60,6 +62,22 @@ WCM-BD-001 で定義した構成要素（C-001〜C-012）の内部制御を定�
 | F-015  | Web API認証・署名トークン管理              | `src/web_api/auth.py` (`AuthConfig`, `hash_password`)                           | 内部             | 3.11 |
 | F-016  | Web APIサーバー・ジョブ実行・SPA配信       | `src/web_api/server.py` (`create_app`, `_auth_middleware`, `_LoginRateLimiter`) | 閉域管理UI向け   | 3.12 |
 | F-017  | Web管理フロントエンド・状態同期            | `web/packages/ops-ui-kit`、`web/apps/web-cheacker`                              | 閉域管理UI       | 3.13 |
+
+### 1.4 ADR-004/005 による変更予定（未実装）
+
+[ADR-004](../adr/ADR-004_web-ui-data-ownership-and-change-notification.md) と [ADR-005](../adr/ADR-005_db-schema-migration-and-compatibility.md) の決定のうち、本書の範囲に当たる変更を示す。2章以降は現行実装のままとし、各作業の実装と同時に該当する節を書き換えて、本節の行を消す。作業の番号（D-1〜D-8）は WCM-BD-001 §1.4 で定義する。間隔や時間切れなどの具体的な値は、各作業で実装とあわせて決める。
+
+ADR-004 2.2（認証なしの起動を認めない）は実装済みであり、3.12 と TR-031 に反映済みである。
+
+| 作業 | 本書で書き換える節           | 変更の内容                                                                                                                                                                                                                                                                                                                                                                                                                                         | 正本                     |
+| :--- | :--------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------- |
+| D-1  | 3.11、6、7                   | `SQLiteStateStore` を開くときに版を判定する。DB の版がコードより古ければ移行のコマンドを案内して止まり（CLI は見分けやすい終了コードで終わる）、新しければ互換の印で開くか断るかを決める。空の DB は `BEGIN IMMEDIATE` の中で確かめてから最新の形で作る。移行は1文ずつ流し、ドライランは同じ処理を流して `ROLLBACK` する。判定と互換を確かめるテスト要件を足す                                                                                     | ADR-005 2.1〜2.4、2.6    |
+| D-2  | 1.3、3.1、3.2、3.11、3.12、7 | `DataManager` は `cheacker_url.json` でなく `SQLiteStateStore` を読み書きし、スキャン結果の項目だけを URL の行ごとに書く。`import_urls_from_json_if_empty`、`sync_urls_from_json`、`export_urls_to_json` を、プロファイルごとに一度だけの取り込みに置き換える。読めないファイルがあるプロファイルのスキャンを断る                                                                                                                                  | ADR-004 2.4              |
+| D-3  | 3.2、3.12、4.3、6、7         | 設定の解決を節ごとにする（プロファイルの行がなければ共通の設定の節）。`PUT /api/profiles/{profile}/config` を、変えた節と節ごとの版番号を送る `PATCH` に置き換える。版番号が1つでも違えば何も保存せず 409 を返し、値の `null` は共通の設定に戻す。許可する節の一覧と値の検査を、正本サーバーと CLI で共有する                                                                                                                                      | ADR-004 2.4              |
+| D-4  | 3.12、3.13、4.3、7           | SSE の通知の口を足す。REST と同じ `Authorization` ヘッダーで認証し、接続直後にすべての版番号と正本サーバーの起動 ID、以後は変わった版番号を送る。ping を送り、トークンの期限で接続を閉じる。REST の応答に、データと同じ読み取りのトランザクションで読んだ版番号を付ける。画面は版番号を比べて種類ごとに取り直し、起動 ID が変われば全部を取り直す。2秒ごとのジョブの取り直しをやめ、保存していない設定の節は上書きせずに知らせる                   | ADR-004 2.5              |
+| D-5  | 3.1、3.11、3.12、5、6、7     | ジョブは CLI が持つ。直接起動した CLI は自分で登録し、正本サーバーが起動した CLI はジョブを ID で引き継ぐ。生きていることを示す時刻を更新し、時間切れのジョブは条件付きの更新で `failed` にする。結果の書き込みとジョブの終了は、自分のジョブがまだ `running` であることを同じトランザクションで確かめてから行う。起動時の `fail_interrupted_jobs` をやめ、停止時は起動した CLI の終了を待ってから条件付きで `failed` にする。取り消しの操作を足す | ADR-004 2.6              |
+| D-6  | 1.3、3.11、3.12、3.13、7     | `relay_*` メソッド、`/api/relay-store/*`、`/relay` の中継、`?token=` による認証の例外、`/api/health` の `relay_enabled`、`create_app` の `relay_upstream_url` と `WCM_RELAY_UPSTREAM_URL`、`@wcm/relay-server`、`useControlSync`、`SyncStatusPill`、`@csu/*` への依存を削除する。ヘッダーの状態表示は D-4 の接続状態の部品に置き換える                                                                                                             | ADR-004 2.3              |
+| D-7  | 1.3、新しい節                | 管理用 CLI（URL の一覧・追加・削除、設定の表示・変更・共通の値に戻す、プロファイルの DB のデータの削除、ジョブの取り消し、移行、書き出しと取り込み直し）の機能 ID と契約を足す                                                                                                                                                                                                                                                                     | ADR-004 2.4、ADR-005 2.1 |
 
 ---
 
@@ -653,3 +671,4 @@ stateDiagram-v2
 | Rev.0.8  | 2026-12-01 | xzyozi | #112 の `mail.yaml` 任意化に伴う改訂履歴を追記。メール通知の有効判定を `User.email_enabled`（`User.notification_config` は dict 以外を空辞書として扱う）に集約し、`NotificationManager` もこれを参照するよう更新 |
 | Rev.0.9  | 2026-12-02 | xzyozi | `main()` のメール用一時ディレクトリを実行ごとの `tempfile.mkdtemp(prefix="wcm_temp_")` へ変更し、`web_api.server` から `--allow-insecure-local` 無認証起動オプションを削除して常時フェイルクローズ化             |
 | Rev.0.10 | 2026-12-03 | xzyozi | #116 の監視URL一覧のカード表示（`CardGridView`）を 3.13 に反映。6章の起動拒否の事象名を、無認証起動オプションの削除（Rev.0.9）に合わせて「認証の環境変数が未設定」へ修正                                         |
+| Rev.0.11 | 2026-12-03 | xzyozi | #117（ADR-004/005 の承認）に伴い、未実装の変更予定を 1.4 に追加した（作業 D-1〜D-7 ごとの書き換える節と内容）。2章以降の現行実装の記述は変えていない                                                             |
