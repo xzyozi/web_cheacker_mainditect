@@ -114,21 +114,27 @@ async def test_profile_urls_config_images_and_logs_crud_and_security(tmp_path):
         assert (await client.get("/api/profiles/jav%0A/urls", headers=headers)).status == 404
         assert (await client.get("/api/profiles/missing/urls", headers=headers)).status == 404
 
-        # URL 一覧（初回 cheacker_url.json 自動取込）
+        # URL 一覧（初回に旧 cheacker_url.json を一度だけ取込）
         urls_res = await client.get("/api/profiles/jav/urls", headers=headers)
         assert urls_res.status == 200
         urls_data = await urls_res.json()
         assert [item["url"] for item in urls_data["urls"]] == ["https://example.com/initial"]
 
-        # URL 追加（JSON へも反映される）
+        # 取り込み済みの旧ファイルは .imported に名前が変わり、以後は書き直されない（正本は SQLite）
+        legacy = base / "users" / "jav" / "cheacker_url.json"
+        assert not legacy.exists()
+        assert legacy.with_name("cheacker_url.json.imported").is_file()
+
+        # URL 追加（SQLite だけに反映され、旧ファイルは作られない）
         add_res = await client.post(
             "/api/profiles/jav/urls",
             headers=headers,
             json={"url": "https://example.com/added"},
         )
         assert add_res.status == 201
-        persisted_json = json.loads((base / "users" / "jav" / "cheacker_url.json").read_text(encoding="utf-8"))
-        assert [row["url"] for row in persisted_json] == [
+        assert not legacy.exists()
+        listed = await (await client.get("/api/profiles/jav/urls", headers=headers)).json()
+        assert [row["url"] for row in listed["urls"]] == [
             "https://example.com/initial",
             "https://example.com/added",
         ]
@@ -204,27 +210,26 @@ async def test_profile_urls_config_images_and_logs_crud_and_security(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_scan_trigger_prevents_concurrent_runs_and_syncs_results(tmp_path):
+async def test_scan_trigger_prevents_concurrent_runs_and_keeps_urls_edited_during_scan(tmp_path):
     base = _setup_workspace(tmp_path)
     auth = AuthConfig(static_token="tok-scan")
     headers = {"Authorization": "Bearer tok-scan"}
 
     started = asyncio.Event()
     release = asyncio.Event()
+    db_path = base / "data" / "web_cheacker.db"
 
     async def fake_runner(profile: str) -> int:
         assert profile == "jav"
         started.set()
         await release.wait()
-        # スキャンによる cheacker_url.json 更新を模擬
-        json_path = base / "users" / profile / "cheacker_url.json"
-        json_path.write_text(
-            json.dumps([{"url": "https://example.com/initial", "result_vl": "after-scan", "css_selector_list": []}]),
-            encoding="utf-8",
-        )
+        # スキャンの CLI が、スキャン結果の項目だけを URL の行ごとに DB へ書くことを模擬する
+        store = SQLiteStateStore(db_path)
+        row = store.list_urls(profile)[0]
+        store.update_scan_results(profile, [{"id": row["id"], "result_vl": "after-scan"}])
         return 0
 
-    app = create_app(base_dir=base, auth_config=auth, scan_runner=fake_runner)
+    app = create_app(base_dir=base, db_path=db_path, auth_config=auth, scan_runner=fake_runner)
     async with TestClient(TestServer(app)) as client:
         start_res = await client.post("/api/profiles/jav/scans", headers=headers)
         assert start_res.status == 202
@@ -232,6 +237,20 @@ async def test_scan_trigger_prevents_concurrent_runs_and_syncs_results(tmp_path)
         assert job["status"] == "running"
 
         await started.wait()
+
+        # スキャン中の URL の追加は残り、削除は戻らない（#115）
+        added = await client.post(
+            "/api/profiles/jav/urls", headers=headers, json={"url": "https://example.com/during-scan"}
+        )
+        assert added.status == 201
+        removed = await client.post(
+            "/api/profiles/jav/urls", headers=headers, json={"url": "https://example.com/to-delete"}
+        )
+        assert removed.status == 201
+        deleted = await client.delete(
+            "/api/profiles/jav/urls", headers=headers, params={"url": "https://example.com/to-delete"}
+        )
+        assert deleted.status == 200
 
         # 実行中の同一プロファイル再実行は 409 Conflict
         dup_res = await client.post("/api/profiles/jav/scans", headers=headers)
@@ -248,13 +267,17 @@ async def test_scan_trigger_prevents_concurrent_runs_and_syncs_results(tmp_path)
 
         assert current["status"] == "succeeded"
         assert current["exit_code"] == 0
+        assert current["summary"] == {"url_count": 2}
 
-        urls_res = await client.get("/api/profiles/jav/urls", headers=headers)
-        assert (await urls_res.json())["urls"][0]["result_vl"] == "after-scan"
+        urls = (await (await client.get("/api/profiles/jav/urls", headers=headers)).json())["urls"]
+        assert [(row["url"], row["result_vl"]) for row in urls] == [
+            ("https://example.com/initial", "after-scan"),
+            ("https://example.com/during-scan", ""),
+        ]
 
 
 @pytest.mark.asyncio
-async def test_startup_recovers_interrupted_jobs_and_start_scan_handles_export_failure(tmp_path, monkeypatch):
+async def test_startup_recovers_interrupted_jobs_and_start_scan_handles_task_start_failure(tmp_path, monkeypatch):
     base = _setup_workspace(tmp_path)
     db_path = base / "data" / "web_cheacker.db"
     pre_store = SQLiteStateStore(db_path)
@@ -272,11 +295,11 @@ async def test_startup_recovers_interrupted_jobs_and_start_scan_handles_export_f
         prev = await (await client.get(f"/api/scans/{orphan['id']}", headers=headers)).json()
         assert prev["job"]["status"] == "failed"
 
-        # export_urls_to_json 失敗時も running のまま残留させない
-        def broken_export(profile: str, json_path: Path) -> None:
-            raise OSError("disk full")
+        # ジョブ登録後にタスクの開始が失敗しても running のまま残留させない
+        def broken_task(*args, **kwargs):
+            raise OSError("cannot start")
 
-        monkeypatch.setattr(SQLiteStateStore, "export_urls_to_json", broken_export)
+        monkeypatch.setattr("web_api.server._execute_scan_job", broken_task)
         fail_res = await client.post("/api/profiles/jav/scans", headers=headers)
         assert fail_res.status == 500
         fail_data = await fail_res.json()
@@ -284,6 +307,42 @@ async def test_startup_recovers_interrupted_jobs_and_start_scan_handles_export_f
 
         failed_job = await (await client.get(f"/api/scans/{fail_data['job_id']}", headers=headers)).json()
         assert failed_job["job"]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_scan_is_refused_while_legacy_url_file_is_unreadable(tmp_path):
+    base = _setup_workspace(tmp_path)
+    (base / "users" / "jav" / "cheacker_url.json").write_text("{broken", encoding="utf-8")
+    headers = {"Authorization": "Bearer tok-bad"}
+    ran: list[str] = []
+
+    async def runner(profile: str) -> int:
+        ran.append(profile)
+        return 0
+
+    app = create_app(base_dir=base, auth_config=AuthConfig(static_token="tok-bad"), scan_runner=runner)
+    async with TestClient(TestServer(app)) as client:
+        refused = await client.post("/api/profiles/jav/scans", headers=headers)
+        assert refused.status == 409
+        body = await refused.json()
+        assert body["error"] == "url_file_unreadable"
+        assert str(tmp_path) not in body["message"]
+        assert ran == []
+        assert (await (await client.get("/api/profiles/jav/scans", headers=headers)).json())["jobs"] == []
+
+        # 一覧・追加は警告にとどめて使える
+        assert (await client.get("/api/profiles/jav/urls", headers=headers)).status == 200
+        added = await client.post("/api/profiles/jav/urls", headers=headers, json={"url": "https://example.com/new"})
+        assert added.status == 201
+
+        # 直したあとは、取り込まれてスキャンできる
+        (base / "users" / "jav" / "cheacker_url.json").write_text(
+            json.dumps([{"url": "https://example.com/fixed"}]), encoding="utf-8"
+        )
+        ok = await client.post("/api/profiles/jav/scans", headers=headers)
+        assert ok.status == 202
+        urls = (await (await client.get("/api/profiles/jav/urls", headers=headers)).json())["urls"]
+        assert sorted(row["url"] for row in urls) == ["https://example.com/fixed", "https://example.com/new"]
 
 
 @pytest.mark.asyncio

@@ -25,6 +25,7 @@ from storage import (
     ScanAlreadyRunningError,
     SchemaError,
     SQLiteStateStore,
+    UrlFileUnreadableError,
     atomic_write_text,
 )
 from storage.sqlite_store import validate_http_url
@@ -200,13 +201,16 @@ def _resolve_safe_child(parent_dir: Path, filename: str) -> Path | None:
     return target
 
 
-async def _default_subprocess_runner(base_dir: Path, profile: str) -> int:
+async def _default_subprocess_runner(base_dir: Path, profile: str, db_path: Path | None = None) -> int:
     script_path = base_dir / "src" / "web-cheackerV3.py"
+    # スキャンの CLI が、このサーバーと同じ DB を使うようにする
+    env = {**os.environ, "WCM_DB_PATH": str(db_path)} if db_path is not None else None
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
         str(script_path),
         profile,
         cwd=str(base_dir),
+        env=env,
     )
     return await proc.wait()
 
@@ -303,6 +307,14 @@ async def _handle_list_profiles(request: web.Request) -> web.Response:
     return web.json_response({"profiles": profiles})
 
 
+def _import_legacy_url_file(store: SQLiteStateStore, profile: str, json_path: Path) -> None:
+    """旧 cheacker_url.json を、プロファイルごとに一度だけ取り込む。読めなくても、一覧・追加・削除は警告にとどめる。"""
+    try:
+        store.import_url_file_once(profile, json_path)
+    except UrlFileUnreadableError as e:
+        logger.warning(str(e))
+
+
 async def _handle_list_urls(request: web.Request) -> web.Response:
     profile = request.match_info["profile"]
     profile_dir = _resolve_profile_dir(request.app[BASE_DIR_KEY], profile)
@@ -313,7 +325,7 @@ async def _handle_list_urls(request: web.Request) -> web.Response:
     json_path = profile_dir / "cheacker_url.json"
 
     def _load() -> list[dict[str, Any]]:
-        store.import_urls_from_json_if_empty(profile, json_path)
+        _import_legacy_url_file(store, profile, json_path)
         return store.list_urls(profile)
 
     urls = await asyncio.to_thread(_load)
@@ -337,10 +349,8 @@ async def _handle_add_url(request: web.Request) -> web.Response:
     json_path = profile_dir / "cheacker_url.json"
 
     def _add() -> dict[str, Any]:
-        store.import_urls_from_json_if_empty(profile, json_path)
-        created_row = store.add_url(profile, body["url"])
-        store.export_urls_to_json(profile, json_path)
-        return created_row
+        _import_legacy_url_file(store, profile, json_path)
+        return store.add_url(profile, body["url"])
 
     try:
         created = await asyncio.to_thread(_add)
@@ -366,11 +376,8 @@ async def _handle_delete_url(request: web.Request) -> web.Response:
     json_path = profile_dir / "cheacker_url.json"
 
     def _delete() -> bool:
-        store.import_urls_from_json_if_empty(profile, json_path)
-        deleted_ok = store.delete_url(profile, target_url)
-        if deleted_ok:
-            store.export_urls_to_json(profile, json_path)
-        return deleted_ok
+        _import_legacy_url_file(store, profile, json_path)
+        return store.delete_url(profile, target_url)
 
     deleted = await asyncio.to_thread(_delete)
     if not deleted:
@@ -508,20 +515,20 @@ async def _execute_scan_job(
     app: web.Application,
     job_id: str,
     profile: str,
-    json_path: Path,
 ) -> None:
     store = app[STORE_KEY]
     runner = app[RUNNER_KEY]
     try:
         exit_code = await runner(profile)
         if exit_code == 0:
-            synced = await asyncio.to_thread(store.sync_urls_from_json, profile, json_path)
+            # スキャンの CLI が、スキャン結果を DB へ直接書いている。ここでは件数を数えるだけ
+            urls = await asyncio.to_thread(store.list_urls, profile)
             await asyncio.to_thread(
                 store.finish_job,
                 job_id,
                 status="succeeded",
                 exit_code=exit_code,
-                summary={"url_count": len(synced)},
+                summary={"url_count": len(urls)},
             )
         else:
             await asyncio.to_thread(
@@ -553,17 +560,21 @@ async def _handle_start_scan(request: web.Request) -> web.Response:
     json_path = profile_dir / "cheacker_url.json"
 
     def _create_job() -> dict[str, Any]:
-        store.import_urls_from_json_if_empty(profile, json_path)
+        # 読めない取り込み元ファイルがあるプロファイルは、直すまでスキャンしない（ジョブも作らない）
+        store.import_url_file_once(profile, json_path)
         return store.try_create_running_job(profile, trigger_source="web")
 
     try:
         job = await asyncio.to_thread(_create_job)
+    except UrlFileUnreadableError as e:
+        # ファイルのパスは応答に含めない（内部パスを露出しない）
+        message = f"取り込み元の cheacker_url.json を読めません（{e.reason}）。直すか、不要なら削除してください。"
+        return web.json_response({"error": "url_file_unreadable", "message": message}, status=409)
     except ScanAlreadyRunningError as e:
         return web.json_response({"error": "scan_already_running", "job_id": e.job_id}, status=409)
 
     try:
-        await asyncio.to_thread(store.export_urls_to_json, profile, json_path)
-        task = asyncio.create_task(_execute_scan_job(request.app, job["id"], profile, json_path))
+        task = asyncio.create_task(_execute_scan_job(request.app, job["id"], profile))
         request.app[TASKS_KEY].track(task)
     except Exception as e:  # noqa: BLE001 - ジョブ登録後の初期化失敗時に running のまま残留させない
         logger.exception(f"Failed to start scan job {job['id']} for profile '{profile}'")
@@ -820,7 +831,7 @@ def create_app(
         logger.warning(f"Recovered {recovered} interrupted scan job(s) to failed state on startup.")
 
     async def default_runner(profile: str) -> int:
-        return await _default_subprocess_runner(resolved_base, profile)
+        return await _default_subprocess_runner(resolved_base, profile, resolved_db)
 
     app = web.Application(middlewares=[_auth_middleware])
     app[BASE_DIR_KEY] = resolved_base
