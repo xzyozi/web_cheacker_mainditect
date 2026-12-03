@@ -5,7 +5,7 @@ document_number: "WCM-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "draft"
-version: "0.11"
+version: "0.12"
 created_at: "2026-11-24"
 updated_at: "2026-12-03"
 author: "xzyozi"
@@ -43,35 +43,34 @@ WCM-BD-001 で定義した構成要素（C-001〜C-012）の内部制御を定�
 
 ### 1.3 対象機能一覧
 
-| 機能ID | 機能名                                     | 実装                                                                            | 公開範囲         | 節   |
-| :----- | :----------------------------------------- | :------------------------------------------------------------------------------ | :--------------- | :--- |
-| F-001  | 実行制御（バッチ全体）                     | `src/web-cheackerV3.py` `main`                                                  | 内部             | 3.1  |
-| F-002  | ユーザー設定の読込                         | `User`                                                                          | 内部             | 3.2  |
-| F-003  | URL状態の管理と保存                        | `DataManager`                                                                   | 内部             | 3.2  |
-| F-004  | スキャン方針決定（URL単位）                | `process_url_async`                                                             | 内部             | 3.3  |
-| F-005  | Fullスキャン                               | `extract_main_content`                                                          | 内部             | 3.4  |
-| F-006  | Quickスキャン                              | `quick_extract_content`                                                         | 内部             | 3.5  |
-| F-007  | メインコンテンツのスコアリング             | `MainContentScorer`、`rescore_main_content_with_children`                       | 内部             | 3.6  |
-| F-008  | ページ種別判定と最新ページ追従             | `WebTypeCHK`、`PageMonitor`                                                     | 内部             | 3.7  |
-| F-009  | ページ準備・robots.txt・スクリーンショット | `playwright_helpers.py`                                                         | 内部             | 3.7  |
-| F-010  | 検索結果ページの品質評価                   | `search_quality.evaluate`、`RelevanceScorer`                                    | 内部（単体実行） | 3.8  |
-| F-011  | 検索妥当性検証                             | `search_quality/search_and_validate.py`                                         | 内部（単体実行） | 3.8  |
-| F-012  | 通知（更新・エラー）                       | `NotificationManager`、`send_email`、`generate_html`                            | 内部             | 3.9  |
-| F-013  | 横断基盤（ログ・パス作成・JSON保存）       | `utils.setup_logger`、`utils.util_str`、`utils.file_handler`                    | 内部             | 3.10 |
-| F-014  | SQLite状態・ジョブ永続化とJSON同期         | `src/storage/sqlite_store.py` (`SQLiteStateStore`, `atomic_write_text`)         | 内部             | 3.11 |
-| F-015  | Web API認証・署名トークン管理              | `src/web_api/auth.py` (`AuthConfig`, `hash_password`)                           | 内部             | 3.11 |
-| F-016  | Web APIサーバー・ジョブ実行・SPA配信       | `src/web_api/server.py` (`create_app`, `_auth_middleware`, `_LoginRateLimiter`) | 閉域管理UI向け   | 3.12 |
-| F-017  | Web管理フロントエンド・状態同期            | `web/packages/ops-ui-kit`、`web/apps/web-cheacker`                              | 閉域管理UI       | 3.13 |
+| 機能ID | 機能名                                                     | 実装                                                                                                                              | 公開範囲         | 節   |
+| :----- | :--------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------- | :--------------- | :--- |
+| F-001  | 実行制御（バッチ全体）                                     | `src/web-cheackerV3.py` `main`                                                                                                    | 内部             | 3.1  |
+| F-002  | ユーザー設定の読込                                         | `User`                                                                                                                            | 内部             | 3.2  |
+| F-003  | URL状態の管理と保存                                        | `DataManager`                                                                                                                     | 内部             | 3.2  |
+| F-004  | スキャン方針決定（URL単位）                                | `process_url_async`                                                                                                               | 内部             | 3.3  |
+| F-005  | Fullスキャン                                               | `extract_main_content`                                                                                                            | 内部             | 3.4  |
+| F-006  | Quickスキャン                                              | `quick_extract_content`                                                                                                           | 内部             | 3.5  |
+| F-007  | メインコンテンツのスコアリング                             | `MainContentScorer`、`rescore_main_content_with_children`                                                                         | 内部             | 3.6  |
+| F-008  | ページ種別判定と最新ページ追従                             | `WebTypeCHK`、`PageMonitor`                                                                                                       | 内部             | 3.7  |
+| F-009  | ページ準備・robots.txt・スクリーンショット                 | `playwright_helpers.py`                                                                                                           | 内部             | 3.7  |
+| F-010  | 検索結果ページの品質評価                                   | `search_quality.evaluate`、`RelevanceScorer`                                                                                      | 内部（単体実行） | 3.8  |
+| F-011  | 検索妥当性検証                                             | `search_quality/search_and_validate.py`                                                                                           | 内部（単体実行） | 3.8  |
+| F-012  | 通知（更新・エラー）                                       | `NotificationManager`、`send_email`、`generate_html`                                                                              | 内部             | 3.9  |
+| F-013  | 横断基盤（ログ・パス作成・JSON保存）                       | `utils.setup_logger`、`utils.util_str`、`utils.file_handler`                                                                      | 内部             | 3.10 |
+| F-014  | SQLite状態・ジョブ永続化とJSON同期、スキーマの版管理と移行 | `src/storage/sqlite_store.py` (`SQLiteStateStore`, `atomic_write_text`)、`src/storage/migration.py`、`src/storage/migrate_cli.py` | 内部             | 3.11 |
+| F-015  | Web API認証・署名トークン管理                              | `src/web_api/auth.py` (`AuthConfig`, `hash_password`)                                                                             | 内部             | 3.11 |
+| F-016  | Web APIサーバー・ジョブ実行・SPA配信                       | `src/web_api/server.py` (`create_app`, `_auth_middleware`, `_LoginRateLimiter`)                                                   | 閉域管理UI向け   | 3.12 |
+| F-017  | Web管理フロントエンド・状態同期                            | `web/packages/ops-ui-kit`、`web/apps/web-cheacker`                                                                                | 閉域管理UI       | 3.13 |
 
 ### 1.4 ADR-004/005 による変更予定（未実装）
 
 [ADR-004](../adr/ADR-004_web-ui-data-ownership-and-change-notification.md) と [ADR-005](../adr/ADR-005_db-schema-migration-and-compatibility.md) の決定のうち、本書の範囲に当たる変更を示す。2章以降は現行実装のままとし、各作業の実装と同時に該当する節を書き換えて、本節の行を消す。作業の番号（D-1〜D-8）は WCM-BD-001 §1.4 で定義する。間隔や時間切れなどの具体的な値は、各作業で実装とあわせて決める。
 
-ADR-004 2.2（認証なしの起動を認めない）は実装済みであり、3.12 と TR-031 に反映済みである。
+ADR-004 2.2（認証なしの起動を認めない）は実装済みであり、3.12 と TR-031 に反映済みである。D-1（スキーマの版管理・互換の印・移行）も実装済みであり、3.11、3.12、6章、TR-036、TR-037 に反映した。D-2〜D-6 がスキーマを変えるときは、`MIGRATIONS` に版を1つ足し、WCM-DS-001 §11.4 に確認結果を書く。
 
 | 作業 | 本書で書き換える節           | 変更の内容                                                                                                                                                                                                                                                                                                                                                                                                                                         | 正本                     |
 | :--- | :--------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------- |
-| D-1  | 3.11、6、7                   | `SQLiteStateStore` を開くときに版を判定する。DB の版がコードより古ければ移行のコマンドを案内して止まり（CLI は見分けやすい終了コードで終わる）、新しければ互換の印で開くか断るかを決める。空の DB は `BEGIN IMMEDIATE` の中で確かめてから最新の形で作る。移行は1文ずつ流し、ドライランは同じ処理を流して `ROLLBACK` する。判定と互換を確かめるテスト要件を足す                                                                                     | ADR-005 2.1〜2.4、2.6    |
 | D-2  | 1.3、3.1、3.2、3.11、3.12、7 | `DataManager` は `cheacker_url.json` でなく `SQLiteStateStore` を読み書きし、スキャン結果の項目だけを URL の行ごとに書く。`import_urls_from_json_if_empty`、`sync_urls_from_json`、`export_urls_to_json` を、プロファイルごとに一度だけの取り込みに置き換える。読めないファイルがあるプロファイルのスキャンを断る                                                                                                                                  | ADR-004 2.4              |
 | D-3  | 3.2、3.12、4.3、6、7         | 設定の解決を節ごとにする（プロファイルの行がなければ共通の設定の節）。`PUT /api/profiles/{profile}/config` を、変えた節と節ごとの版番号を送る `PATCH` に置き換える。版番号が1つでも違えば何も保存せず 409 を返し、値の `null` は共通の設定に戻す。許可する節の一覧と値の検査を、正本サーバーと CLI で共有する                                                                                                                                      | ADR-004 2.4              |
 | D-4  | 3.12、3.13、4.3、7           | SSE の通知の口を足す。REST と同じ `Authorization` ヘッダーで認証し、接続直後にすべての版番号と正本サーバーの起動 ID、以後は変わった版番号を送る。ping を送り、トークンの期限で接続を閉じる。REST の応答に、データと同じ読み取りのトランザクションで読んだ版番号を付ける。画面は版番号を比べて種類ごとに取り直し、起動 ID が変われば全部を取り直す。2秒ごとのジョブの取り直しをやめ、保存していない設定の節は上書きせずに知らせる                   | ADR-004 2.5              |
@@ -378,7 +377,7 @@ flowchart TD
 - **URL検証 `validate_http_url(url)`**:
   - 文字列型・前後空白除去後の非空・制御文字（`[\x00-\x1f\x7f]`）不使用・`http`/`https` スキーム・有効な `netloc` を検証する。不正時は `InvalidUrlError`（`ValueError` サブクラス）を送出する。
 - **`SQLiteStateStore(db_path)`**:
-  - 接続時は `timeout=5.0`、`isolation_level=None`、`PRAGMA foreign_keys=ON`、`PRAGMA busy_timeout=5000` を設定し、初期化時に `PRAGMA journal_mode=WAL` とスキーマ作成（`SCHEMA_SQL`）を実行する。スキーマ詳細は WCM-DS-001 §11 を正本とする。
+  - 接続時は `timeout=5.0`、`isolation_level=None`、`PRAGMA foreign_keys=ON`、`PRAGMA busy_timeout=5000` を設定し、初期化時に `ensure_database`（下の「スキーマの版管理と移行」）を呼ぶ。表は、版を確認してから、新しい DB のときだけ作る。スキーマ詳細は WCM-DS-001 §11 を正本とする。
 
 | メソッド / 操作                                                                                                                                                                                       | 契約・制御内容                                                                                                                                                                                                                                                                       | 例外・境界挙動                                                                         |
 | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
@@ -393,6 +392,40 @@ flowchart TD
 | `finish_job(job_id, status, exit_code=None, error_message="", summary=None)`                                                                                                                          | `status`（`succeeded` / `failed` のみ許可）と終了時刻・終了コード・エラー・`summary_json` を確定する                                                                                                                                                                                 | 不正な `status` は `ValueError`                                                        |
 | `get_job(job_id)` / `list_jobs(profile=None, limit=20)`                                                                                                                                               | 単一ジョブ取得、または `started_at DESC` での履歴一覧取得（`limit` は `1..100` にクランプ）                                                                                                                                                                                          | `get_job` は未存在時 `None`                                                            |
 | `relay_*` 群（`relay_create_room` / `relay_get_room` / `relay_get_control_response` / `relay_commit_control` / `relay_append_events` / `relay_list_expired_lease_rooms` / `relay_next_lease_expiry`） | `@csu/relay` の `RelayStorePort` 契約に対応し、`BEGIN IMMEDIATE` 内でルーム状態 CAS（`expectedControlSeq`・`expectedHolderId`・`expectedLeaseExpiresAt`）、冪等応答キャッシュ保持/期限削除、`(target_id, event_id)` 重複排除付きイベント追記、期限切れリース一覧・次回期限取得を実行 | 非文字列・空文字・NUL 文字を含む `roomId` / `tenantId` / `requestId` 等は `ValueError` |
+
+#### スキーマの版管理と移行（`src/storage/migration.py`、`src/storage/migrate_cli.py`）
+
+スキーマの版と互換の印の意味、版の一覧、バックアップの置き場所は WCM-DS-001 §11.4 を正本とする。判断の理由は ADR-005 を参照する。
+
+**開くときの判定（`ensure_database(conn, db_path)`）**: 表を作る前に `inspect_database` で `user_version`、`urls` の有無、`schema_meta` の有無と互換の印を読み、`decide` で動作を決める。
+
+| DB の状態                                                                 | 動作                                                                                                               |
+| :------------------------------------------------------------------------ | :----------------------------------------------------------------------------------------------------------------- |
+| `user_version` が 0 で `urls` の表がない（新しい DB、空のファイルを含む） | `BEGIN IMMEDIATE` を取り、確かめ直してから、最新の形で作る。複数のプロセスが同時に開いても1回だけ作る              |
+| `user_version` が 0 で `urls` の表がある（版を記録する前の DB）           | `SchemaMigrationRequiredError`（終了コード 78）。DB は変えない                                                     |
+| `user_version` が 1 以上で `schema_meta` の表または互換の印がない         | `SchemaIncompatibleError`（終了コード 79）                                                                         |
+| `user_version` がコードの版と同じ                                         | そのまま開く                                                                                                       |
+| `user_version` がコードの版より小さい                                     | `SchemaMigrationRequiredError`（終了コード 78）                                                                    |
+| `user_version` がコードの版より大きく、互換の印がコードの版以下           | そのまま開く                                                                                                       |
+| `user_version` がコードの版より大きく、互換の印がコードの版を上回る       | `SchemaIncompatibleError`（終了コード 79）。移行のコマンドが取ったバックアップを戻すか、新しい版を使うよう案内する |
+
+- WAL への切り替え（`enable_wal`）は、すでに WAL なら行わない。切り替えが `database is locked` になったときは、5 秒まで短く待って再試行する。
+- 例外のメッセージは運用者向けで、移行のコマンドと `--dry-run` を案内する。
+
+**移行（`migrate_database(db_path, *, dry_run=False, confirm_fail_running_jobs=False, now=None) -> MigrationReport`）**: DB のファイルがなければ `FileNotFoundError`。ある場合は次の順に行う。
+
+1. WAL にする（ドライランでは DB のファイルを変えないため行わない）。
+2. `BEGIN IMMEDIATE`。
+3. 状態を判定する。移行が不要なら `ROLLBACK` して `up_to_date` を返す。開けない状態なら `SchemaIncompatibleError`。
+4. 版 0 の DB の未終了（`queued` / `running`）のジョブを数える。前の版の記録には、生きていることを示す時刻がなく、動いているかを判定できないためである。1件以上あり、`confirm_fail_running_jobs` がなければ、`MigrationBlockedError`（終了コード 80）で止まる（ドライランは止まらず、`blocked` に記録する）。
+5. 空でない DB は、別の接続から `Connection.backup` でバックアップを取る（ドライランと新しい DB は取らない）。書き込みのロックを取ったあとなので、バックアップと移行の間に書き込みは入らない。
+6. 確認フラグがあれば、未終了のジョブを `failed` にする。
+7. 移行を `executescript` を使わず1文ずつ流し、`user_version` と互換の印（上げるだけで、下げない）を書く。
+8. ドライランは `ROLLBACK`、それ以外は `COMMIT`。途中で失敗したときは `ROLLBACK` して DB は移行前のまま残る。
+
+`MigrationReport` は、移行前後の版、新しく作ったか、移行が不要か、流した移行の説明、未終了のジョブ、`failed` にした件数、互換の印、バックアップのパスを持つ。
+
+**移行のコマンド（`python -m storage.migrate_cli`）**: `--db`（既定 `data/web_cheacker.db`）、`--dry-run`、`--confirm-fail-running-jobs` を受け付ける。成功は終了コード 0、DB がなければ 1、`SchemaError` はその `exit_code`（78、79、80）で終わる。管理用 CLI（ADR-004 の D-7）を作るときは、この処理を呼ぶ。
 
 #### Web認証・署名付き Bearer トークン管理（`src/web_api/auth.py`）
 
@@ -414,15 +447,16 @@ flowchart TD
 
 1. **フェイルクローズ起動チェック**: `not resolved_auth.is_configured` の場合、`create_app` は常に `ValueError` を送出して起動を拒否する（無認証モードは無効）。
 2. **起動時ジョブリカバリとシャットダウン制御**: `create_app` 内で `SQLiteStateStore` 初期化直後に `fail_interrupted_jobs()` を呼び出し、前回異常終了等で `queued` / `running` のまま残ったジョブを `failed` へ確定させる。`on_shutdown` では `_BackgroundTasks.cancel_all()` により実行中バックグラウンドスキャンタスクをキャンセルし完了を待機する。
-3. **認証ミドルウェア（`_auth_middleware`）**:
+3. **スキーマの版の確認**: `create_app` の `SQLiteStateStore` の生成で、DB のスキーマの版を確認する（3.11）。古い DB や互換でない DB では `SchemaError` を送出し、`main` が移行のコマンドを案内して、その `exit_code`（78、79）で終了する。
+4. **認証ミドルウェア（`_auth_middleware`）**:
    - 公開ルート（`GET /api/health`、`POST /api/auth/login`）および `/api`・`/relay` プレフィックス以外のパス（SPA 静的配信）はトークン検証をスキップする。
    - 未構成時も含め、上記以外の API / relay リクエストは `Authorization: Bearer <token>`（SSE `GET .../notifications` のみ `?token=` クエリ許可）を `verify_bearer_token` で検証し、無効時は `401 {"error": "unauthorized"}` を返す。
-4. **ログインレート制限（`_LoginRateLimiter`）**:
+5. **ログインレート制限（`_LoginRateLimiter`）**:
    - クライアント IP（`request.remote or "unknown"`）単位のスライディングウィンドウ（既定 `max_attempts=5`、`window_seconds=60.0`、`fail_delay_seconds=0.5`）。
    - ウィンドウ内の失敗回数が上限以上なら認証検証前に `429 rate_limited` と `Retry-After` ヘッダを返す。パスワード不一致時は失敗時刻を記録し、`fail_delay_seconds` スリープしてから `401 invalid_credentials` を返す。成功時はカウンタを `reset` する。
-5. **非同期スレッド退避（`asyncio.to_thread`）**:
+6. **非同期スレッド退避（`asyncio.to_thread`）**:
    - SQLite 操作（URL 一覧/追加/削除、ジョブ登録/完了、JSON 同期）、`config.yaml` 読み書き、`atomic_write_text`、ログ一覧取得・末尾読取はすべて `asyncio.to_thread` へ逃がし、aiohttp イベントループをブロックしない。
-6. **入力・パス検証**:
+7. **入力・パス検証**:
    - プロファイル名は `_PROFILE_RE`（`[A-Za-z0-9_-]{1,64}`）一致かつ `_RESERVED_PROFILES`（`{"sample"}`）除外、さらに `users/<profile>` が `users/` 配下の実在ディレクトリであることを `is_relative_to` で検証する（不正・不在時は `404 profile_not_found`）。
    - 画像およびログの `filename` は `_resolve_safe_child` で空・`.`・`..`・`/`・`\` を拒否し `is_relative_to` でディレクトリトラバーサルを遮断する（不正時 `400 invalid_filename`）。
 
@@ -579,26 +613,29 @@ stateDiagram-v2
 
 ## 6. エラー処理一覧
 
-| 事象                                       | 検出箇所                                       | 処理                                                               | 利用者への伝達                   |
-| :----------------------------------------- | :--------------------------------------------- | :----------------------------------------------------------------- | :------------------------------- |
-| メール通知有効時に `mail.yaml` が無い      | `User`                                         | 例外で起動失敗                                                     | コンソール                       |
-| `config.yaml` が不正                       | `User`                                         | エラーを記録し空設定                                               | ログ                             |
-| robots.txt が拒否                          | Full、Quick、撮影                              | `None`（撮影はURLごとに `None`）                                   | ログ（Fullはエラー一覧にも追加） |
-| ページ取得のタイムアウト・Playwrightエラー | `setup_page`、Full、Quick                      | リソース解放後に `None`                                            | ログ、エラー一覧                 |
-| メインコンテンツ候補なし                   | Full                                           | `None`                                                             | エラー一覧                       |
-| 結果なしページ                             | 3.3                                            | `clear_scan_data`                                                  | エラー一覧                       |
-| 想定外の例外                               | `process_url_async`                            | スタックトレース記録、エラー一覧へ追加し、次のURLへ                | ログ、エラー一覧                 |
-| 処理時間超過                               | `process_url_async`                            | 記録のみ                                                           | エラー一覧                       |
-| 撮影失敗                                   | `save_screenshot`                              | 3回再試行後 `None`。通知本文は「スクリーンショット取得失敗」と表示 | メール本文                       |
-| メール送信失敗                             | `send_email`                                   | 例外が伝播する。保存済みデータは失われない                         | コンソール                       |
-| 認証の環境変数が未設定                     | `create_app` / `main`                          | `ValueError` または引数エラーで起動拒否                            | コンソール                       |
-| 未認証・無効トークンアクセス               | `_auth_middleware`                             | `401 unauthorized` 返却                                            | HTTP 応答、UI ログイン画面遷移   |
-| ログイン失敗連続（レート制限超過）         | `_LoginRateLimiter`                            | 失敗時は遅延後に `401`、上限超過時は `429 Retry-After` 返却        | HTTP 応答、UI エラー表示         |
-| 同一プロファイルのスキャン二重起動         | `try_create_running_job`                       | `ScanAlreadyRunningError` を捕捉し `409 scan_already_running` 返却 | HTTP 応答、UI 競合メッセージ     |
-| 不正URL / 重複URL                          | `validate_http_url` / `add_url`                | `400 invalid_url` / `409 duplicate_url` 返却                       | HTTP 応答、UI エラー表示         |
-| 不正プロファイル名・パストラバーサル       | `_resolve_profile_dir` / `_resolve_safe_child` | `404 profile_not_found` / `400 invalid_filename` 返却              | HTTP 応答                        |
-| 許可外 `config.yaml` セクション指定        | `_handle_put_config`                           | `400 unsupported_config_section` 返却                              | HTTP 応答                        |
-| サーバー中断によるジョブ残留               | `create_app`（起動時）                         | `fail_interrupted_jobs` で `failed` へ更新                         | 警告ログ、ジョブ履歴画面         |
+| 事象                                       | 検出箇所                                       | 処理                                                                                      | 利用者への伝達                   |
+| :----------------------------------------- | :--------------------------------------------- | :---------------------------------------------------------------------------------------- | :------------------------------- |
+| メール通知有効時に `mail.yaml` が無い      | `User`                                         | 例外で起動失敗                                                                            | コンソール                       |
+| `config.yaml` が不正                       | `User`                                         | エラーを記録し空設定                                                                      | ログ                             |
+| robots.txt が拒否                          | Full、Quick、撮影                              | `None`（撮影はURLごとに `None`）                                                          | ログ（Fullはエラー一覧にも追加） |
+| ページ取得のタイムアウト・Playwrightエラー | `setup_page`、Full、Quick                      | リソース解放後に `None`                                                                   | ログ、エラー一覧                 |
+| メインコンテンツ候補なし                   | Full                                           | `None`                                                                                    | エラー一覧                       |
+| 結果なしページ                             | 3.3                                            | `clear_scan_data`                                                                         | エラー一覧                       |
+| 想定外の例外                               | `process_url_async`                            | スタックトレース記録、エラー一覧へ追加し、次のURLへ                                       | ログ、エラー一覧                 |
+| 処理時間超過                               | `process_url_async`                            | 記録のみ                                                                                  | エラー一覧                       |
+| 撮影失敗                                   | `save_screenshot`                              | 3回再試行後 `None`。通知本文は「スクリーンショット取得失敗」と表示                        | メール本文                       |
+| メール送信失敗                             | `send_email`                                   | 例外が伝播する。保存済みデータは失われない                                                | コンソール                       |
+| 認証の環境変数が未設定                     | `create_app` / `main`                          | `ValueError` または引数エラーで起動拒否                                                   | コンソール                       |
+| DB のスキーマの版が古い                    | `ensure_database`（`SQLiteStateStore`）        | `SchemaMigrationRequiredError`。DB は変えず、移行のコマンドを案内して終了コード 78 で終了 | コンソール                       |
+| DB が互換でない・互換の印がない            | `ensure_database` / `migrate_database`         | `SchemaIncompatibleError`。終了コード 79。バックアップを戻すか新しい版を使うよう案内      | コンソール                       |
+| 移行の前に未終了のスキャンジョブがある     | `migrate_database`                             | `MigrationBlockedError`。DB・バックアップは変えず、終了コード 80。確認フラグで再実行      | コンソール                       |
+| 未認証・無効トークンアクセス               | `_auth_middleware`                             | `401 unauthorized` 返却                                                                   | HTTP 応答、UI ログイン画面遷移   |
+| ログイン失敗連続（レート制限超過）         | `_LoginRateLimiter`                            | 失敗時は遅延後に `401`、上限超過時は `429 Retry-After` 返却                               | HTTP 応答、UI エラー表示         |
+| 同一プロファイルのスキャン二重起動         | `try_create_running_job`                       | `ScanAlreadyRunningError` を捕捉し `409 scan_already_running` 返却                        | HTTP 応答、UI 競合メッセージ     |
+| 不正URL / 重複URL                          | `validate_http_url` / `add_url`                | `400 invalid_url` / `409 duplicate_url` 返却                                              | HTTP 応答、UI エラー表示         |
+| 不正プロファイル名・パストラバーサル       | `_resolve_profile_dir` / `_resolve_safe_child` | `404 profile_not_found` / `400 invalid_filename` 返却                                     | HTTP 応答                        |
+| 許可外 `config.yaml` セクション指定        | `_handle_put_config`                           | `400 unsupported_config_section` 返却                                                     | HTTP 応答                        |
+| サーバー中断によるジョブ残留               | `create_app`（起動時）                         | `fail_interrupted_jobs` で `failed` へ更新                                                | 警告ログ、ジョブ履歴画面         |
 
 ---
 
@@ -606,43 +643,45 @@ stateDiagram-v2
 
 テストケースと結果は、テスト設計書および今後のテスト計画・結果報告書を正本とする。ここでは機能が保証すべき振る舞いのみを要件IDで定義する。
 
-| 要件ID | 対象  | 保証する振る舞い                                                                                                                                               |
-| :----- | :---- | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| TR-001 | F-002 | ユーザー設定は、ユーザー専用、共通、空設定の優先順で解決される                                                                                                 |
-| TR-002 | F-003 | ファイルが無い・不正でも、必須列を持つ空の状態で開始できる                                                                                                     |
-| TR-003 | F-003 | 保存は一時ファイル経由で行われ、書き込み中の失敗で既存ファイルを壊さない                                                                                       |
-| TR-004 | F-003 | `chk_diff` は `result_vl` が変化した行のURLだけを返す                                                                                                          |
-| TR-005 | F-003 | `clear_scan_data` はセレクタ一覧とFull日時のみを消去し、ハッシュを保持する                                                                                     |
-| TR-006 | F-004 | セレクタ・種別・4日未満の条件を満たすときだけQuickを試み、失敗時はFullへ進む                                                                                   |
-| TR-007 | F-004 | Full失敗・結果なし・例外のとき、他のURLの処理は継続される                                                                                                      |
-| TR-008 | F-004 | 同じリンク集合ならハッシュ・状態は変化しない                                                                                                                   |
-| TR-009 | F-005 | robots.txt が拒否するURLにアクセスしない（Full、Quick、撮影の各経路）                                                                                          |
-| TR-010 | F-005 | 保存するプライマリセレクタは、ページ内で複数ヒットする場合に一意なパスへ置換される                                                                             |
-| TR-011 | F-005 | 再評価ループは最大5回で終了する                                                                                                                                |
-| TR-012 | F-006 | `page_changer` 種別、またはセレクタ一覧が空のQuickは、Fullスキャンにフォールバックする                                                                         |
-| TR-013 | F-006 | 最初に成功したセレクタが一覧の先頭へ移る                                                                                                                       |
-| TR-014 | F-007 | 除外タグ・面積100px²未満の要素は候補にならない                                                                                                                 |
-| TR-015 | F-007 | `<main>` および `id` に `main` を含む要素は第1段階で加点される                                                                                                 |
-| TR-016 | F-008 | ページ番号付きURLは `page_changer`、それ以外は `plane` と判定される                                                                                            |
-| TR-017 | F-008 | 別ドメインのリンクは最新ページ候補から除外され、現在より大きい番号のときだけ次URLとなる                                                                        |
-| TR-018 | F-008 | 最新ページへの追従は最大3回で終了する                                                                                                                          |
-| TR-019 | F-009 | robots.txt はオリジンごとに1回だけ取得され、取得失敗時は許可として扱われる                                                                                     |
-| TR-020 | F-009 | 撮影結果は入力URLと同順で、失敗した要素は `None` になる                                                                                                        |
-| TR-021 | F-010 | 結果なしキーワード・セレクタを検出するとき、結果なしページと判定される                                                                                         |
-| TR-022 | F-010 | SQSは、重み・閾値に従って `Valid`、`Low Quality`、`Invalid/Empty` に分類される                                                                                 |
-| TR-023 | F-010 | 追加依存が無い環境で `RelevanceScorer` を生成すると `ImportError` になる                                                                                       |
-| TR-024 | F-012 | `notification.type` が `email` 以外なら、更新通知・エラー通知を送らない                                                                                        |
-| TR-025 | F-012 | 通知本文のURL・文字列はエスケープされ、`http`/`https` 以外はリンク化されない                                                                                   |
-| TR-026 | F-012 | 画像の `cid` が、HTML本文とメール添付で一致する                                                                                                                |
-| TR-027 | F-013 | `util_handle_path` は拡張子の有無でファイル・ディレクトリを作り分ける                                                                                          |
-| TR-028 | F-014 | `SQLiteStateStore` は空時のみ JSON から取込し、Web 更新後は `atomic_write_text` で `cheacker_url.json` へ書き出す                                              |
-| TR-029 | F-014 | `try_create_running_job` は `BEGIN IMMEDIATE` により同一プロファイルの同時実行を防ぎ、`fail_interrupted_jobs` は起動時に未終了ジョブを `failed` へ回復する     |
-| TR-030 | F-015 | `AuthConfig` は PBKDF2-HMAC-SHA256 パスワード検証と HMAC-SHA256 署名付きステートレストークンの有効期限・改ざん検証を行う                                       |
-| TR-031 | F-016 | `create_app` は認証未設定時に常に起動拒否し、無認証オプション（`--allow-insecure-local`）を受け付けない                                                        |
-| TR-032 | F-016 | 公開ルート以外の `/api/*` は有効な Bearer トークン無しで `401` を返し、ログイン連続失敗時は `429 Retry-After` を返す                                           |
-| TR-033 | F-016 | プロファイル名検証・ファイル名検証・`is_relative_to` によりパストラバーサルと `sample` 参照・`mail.yaml` 露出を防止する                                        |
-| TR-034 | F-016 | スキャン完了時に `sync_urls_from_json` で DB が更新され、ログ末尾取得・SPA 静的配信（`Cache-Control` / `X-Content-Type-Options: nosniff`）が仕様どおり動作する |
-| TR-035 | F-017 | `@ops-ui/kit` と `@wcm/web-cheacker` は認証ゲート、409 重複エラー表示、設定編集、画像認証取得、`VITE_RELAY_URL` 有無に応じたリレー連携を切り替える             |
+| 要件ID | 対象  | 保証する振る舞い                                                                                                                                                                                                                                                      |
+| :----- | :---- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TR-001 | F-002 | ユーザー設定は、ユーザー専用、共通、空設定の優先順で解決される                                                                                                                                                                                                        |
+| TR-002 | F-003 | ファイルが無い・不正でも、必須列を持つ空の状態で開始できる                                                                                                                                                                                                            |
+| TR-003 | F-003 | 保存は一時ファイル経由で行われ、書き込み中の失敗で既存ファイルを壊さない                                                                                                                                                                                              |
+| TR-004 | F-003 | `chk_diff` は `result_vl` が変化した行のURLだけを返す                                                                                                                                                                                                                 |
+| TR-005 | F-003 | `clear_scan_data` はセレクタ一覧とFull日時のみを消去し、ハッシュを保持する                                                                                                                                                                                            |
+| TR-006 | F-004 | セレクタ・種別・4日未満の条件を満たすときだけQuickを試み、失敗時はFullへ進む                                                                                                                                                                                          |
+| TR-007 | F-004 | Full失敗・結果なし・例外のとき、他のURLの処理は継続される                                                                                                                                                                                                             |
+| TR-008 | F-004 | 同じリンク集合ならハッシュ・状態は変化しない                                                                                                                                                                                                                          |
+| TR-009 | F-005 | robots.txt が拒否するURLにアクセスしない（Full、Quick、撮影の各経路）                                                                                                                                                                                                 |
+| TR-010 | F-005 | 保存するプライマリセレクタは、ページ内で複数ヒットする場合に一意なパスへ置換される                                                                                                                                                                                    |
+| TR-011 | F-005 | 再評価ループは最大5回で終了する                                                                                                                                                                                                                                       |
+| TR-012 | F-006 | `page_changer` 種別、またはセレクタ一覧が空のQuickは、Fullスキャンにフォールバックする                                                                                                                                                                                |
+| TR-013 | F-006 | 最初に成功したセレクタが一覧の先頭へ移る                                                                                                                                                                                                                              |
+| TR-014 | F-007 | 除外タグ・面積100px²未満の要素は候補にならない                                                                                                                                                                                                                        |
+| TR-015 | F-007 | `<main>` および `id` に `main` を含む要素は第1段階で加点される                                                                                                                                                                                                        |
+| TR-016 | F-008 | ページ番号付きURLは `page_changer`、それ以外は `plane` と判定される                                                                                                                                                                                                   |
+| TR-017 | F-008 | 別ドメインのリンクは最新ページ候補から除外され、現在より大きい番号のときだけ次URLとなる                                                                                                                                                                               |
+| TR-018 | F-008 | 最新ページへの追従は最大3回で終了する                                                                                                                                                                                                                                 |
+| TR-019 | F-009 | robots.txt はオリジンごとに1回だけ取得され、取得失敗時は許可として扱われる                                                                                                                                                                                            |
+| TR-020 | F-009 | 撮影結果は入力URLと同順で、失敗した要素は `None` になる                                                                                                                                                                                                               |
+| TR-021 | F-010 | 結果なしキーワード・セレクタを検出するとき、結果なしページと判定される                                                                                                                                                                                                |
+| TR-022 | F-010 | SQSは、重み・閾値に従って `Valid`、`Low Quality`、`Invalid/Empty` に分類される                                                                                                                                                                                        |
+| TR-023 | F-010 | 追加依存が無い環境で `RelevanceScorer` を生成すると `ImportError` になる                                                                                                                                                                                              |
+| TR-024 | F-012 | `notification.type` が `email` 以外なら、更新通知・エラー通知を送らない                                                                                                                                                                                               |
+| TR-025 | F-012 | 通知本文のURL・文字列はエスケープされ、`http`/`https` 以外はリンク化されない                                                                                                                                                                                          |
+| TR-026 | F-012 | 画像の `cid` が、HTML本文とメール添付で一致する                                                                                                                                                                                                                       |
+| TR-027 | F-013 | `util_handle_path` は拡張子の有無でファイル・ディレクトリを作り分ける                                                                                                                                                                                                 |
+| TR-028 | F-014 | `SQLiteStateStore` は空時のみ JSON から取込し、Web 更新後は `atomic_write_text` で `cheacker_url.json` へ書き出す                                                                                                                                                     |
+| TR-029 | F-014 | `try_create_running_job` は `BEGIN IMMEDIATE` により同一プロファイルの同時実行を防ぎ、`fail_interrupted_jobs` は起動時に未終了ジョブを `failed` へ回復する                                                                                                            |
+| TR-030 | F-015 | `AuthConfig` は PBKDF2-HMAC-SHA256 パスワード検証と HMAC-SHA256 署名付きステートレストークンの有効期限・改ざん検証を行う                                                                                                                                              |
+| TR-031 | F-016 | `create_app` は認証未設定時に常に起動拒否し、無認証オプション（`--allow-insecure-local`）を受け付けない                                                                                                                                                               |
+| TR-032 | F-016 | 公開ルート以外の `/api/*` は有効な Bearer トークン無しで `401` を返し、ログイン連続失敗時は `429 Retry-After` を返す                                                                                                                                                  |
+| TR-033 | F-016 | プロファイル名検証・ファイル名検証・`is_relative_to` によりパストラバーサルと `sample` 参照・`mail.yaml` 露出を防止する                                                                                                                                               |
+| TR-034 | F-016 | スキャン完了時に `sync_urls_from_json` で DB が更新され、ログ末尾取得・SPA 静的配信（`Cache-Control` / `X-Content-Type-Options: nosniff`）が仕様どおり動作する                                                                                                        |
+| TR-035 | F-017 | `@ops-ui/kit` と `@wcm/web-cheacker` は認証ゲート、409 重複エラー表示、設定編集、画像認証取得、`VITE_RELAY_URL` 有無に応じたリレー連携を切り替える                                                                                                                    |
+| TR-036 | F-014 | `SQLiteStateStore` は、スキーマの版を確認してから開く。新しい DB は最新の形で1回だけ作り、古い DB は変えずに止め、互換の印が上回る DB と `schema_meta` のない版付きの DB は断り、互換の印がコードの版以下の新しい DB は開く                                           |
+| TR-037 | F-014 | 移行は、バックアップを取ってから流し、失敗しても DB を移行前のまま残す。ドライランは DB・バックアップ・ファイルを変えない。未終了のジョブがあるときは確認フラグがなければ止まり、互換の印は上がるだけで下がらない。知らない表・列を足した DB でも、主な読み書きが動く |
 
 ---
 
@@ -672,3 +711,4 @@ stateDiagram-v2
 | Rev.0.9  | 2026-12-02 | xzyozi | `main()` のメール用一時ディレクトリを実行ごとの `tempfile.mkdtemp(prefix="wcm_temp_")` へ変更し、`web_api.server` から `--allow-insecure-local` 無認証起動オプションを削除して常時フェイルクローズ化             |
 | Rev.0.10 | 2026-12-03 | xzyozi | #116 の監視URL一覧のカード表示（`CardGridView`）を 3.13 に反映。6章の起動拒否の事象名を、無認証起動オプションの削除（Rev.0.9）に合わせて「認証の環境変数が未設定」へ修正                                         |
 | Rev.0.11 | 2026-12-03 | xzyozi | #117（ADR-004/005 の承認）に伴い、未実装の変更予定を 1.4 に追加した（作業 D-1〜D-7 ごとの書き換える節と内容）。2章以降の現行実装の記述は変えていない                                                             |
+| Rev.0.12 | 2026-12-03 | xzyozi | #117 D-1（ADR-005）の実装に伴い、スキーマの版管理と移行（開くときの判定、移行の手順、移行のコマンド）を 3.11 に追加し、3.12 の起動検証、6章のエラー処理、TR-036・TR-037 を追記。1.4 から D-1 を削除              |
