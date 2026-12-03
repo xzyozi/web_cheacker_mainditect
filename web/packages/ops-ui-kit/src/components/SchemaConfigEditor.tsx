@@ -117,10 +117,11 @@ export function SchemaConfigEditor({
         </div>
       )}
 
-      {schema.map((sec) => {
-        const secValues = draft[sec.section] ?? {};
-        return (
-          <div key={sec.section} className="ops-card">
+      <div className="ops-config-grid">
+        {schema.map((sec) => {
+          const secValues = draft[sec.section] ?? {};
+          return (
+            <div key={sec.section} className="ops-card">
             <h3 style={{ margin: "0 0 4px", fontSize: 16 }}>{sec.title}</h3>
             {sec.description && (
               <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--ops-muted)" }}>{sec.description}</p>
@@ -186,6 +187,7 @@ export function SchemaConfigEditor({
           </div>
         );
       })}
+      </div>
     </form>
   );
 }

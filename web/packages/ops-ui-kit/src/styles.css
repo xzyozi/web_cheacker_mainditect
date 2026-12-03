@@ -1,40 +1,42 @@
 :root {
-  --ops-bg: #f5f7fb;
+  --ops-bg: #f3f4f6;
   --ops-surface: #ffffff;
-  --ops-surface-alt: #f0f4fa;
-  --ops-border: #dbe3ef;
-  --ops-text: #142033;
-  --ops-muted: #5a6880;
-  --ops-accent: #2563eb;
-  --ops-accent-hover: #1d4ed8;
-  --ops-accent-soft: #e0ebff;
+  --ops-surface-alt: #f9fafb;
+  --ops-border: #e5e7eb;
+  --ops-text: #1f2937;
+  --ops-muted: #6b7280;
+  --ops-accent: #4f46e5;
+  --ops-accent-hover: #4338ca;
+  --ops-accent-soft: #e0e7ff;
   --ops-ok: #15803d;
   --ops-ok-soft: #dcfce7;
   --ops-warn: #b45309;
   --ops-warn-soft: #fef3c7;
   --ops-danger: #dc2626;
   --ops-danger-soft: #fee2e2;
-  --ops-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
-  --ops-radius: 12px;
+  --ops-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+  --ops-shadow-hover: 0 10px 22px -6px rgba(15, 23, 42, 0.16);
+  --ops-radius: 10px;
 }
 
 html[data-theme="dark"] {
-  --ops-bg: #0c121e;
-  --ops-surface: #141d2e;
-  --ops-surface-alt: #1b263b;
-  --ops-border: #2a3952;
-  --ops-text: #e6edf7;
-  --ops-muted: #98a9c4;
-  --ops-accent: #60a5fa;
-  --ops-accent-hover: #3b82f6;
-  --ops-accent-soft: #1d3557;
+  --ops-bg: #111827;
+  --ops-surface: #1f2937;
+  --ops-surface-alt: #182230;
+  --ops-border: #374151;
+  --ops-text: #f3f4f6;
+  --ops-muted: #9ca3af;
+  --ops-accent: #6366f1;
+  --ops-accent-hover: #818cf8;
+  --ops-accent-soft: rgba(99, 102, 241, 0.22);
   --ops-ok: #4ade80;
   --ops-ok-soft: #123524;
   --ops-warn: #fbbf24;
   --ops-warn-soft: #3a2a0b;
   --ops-danger: #f87171;
   --ops-danger-soft: #3f151b;
-  --ops-shadow: 0 4px 16px rgba(0, 0, 0, 0.38);
+  --ops-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  --ops-shadow-hover: 0 12px 24px -6px rgba(0, 0, 0, 0.55);
 }
 
 * {
@@ -43,10 +45,15 @@ html[data-theme="dark"] {
 
 body {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Segoe UI", sans-serif;
+  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", sans-serif;
   background: var(--ops-bg);
   color: var(--ops-text);
   line-height: 1.55;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+button:active:not(:disabled) {
+  transform: translateY(1px);
 }
 
 .ops-shell {
@@ -293,8 +300,62 @@ body {
 
 .ops-form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 14px;
+}
+
+.ops-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 16px;
+}
+
+.ops-config-grid .ops-card {
+  margin-bottom: 0;
+}
+
+.ops-job-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+.ops-job-card {
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.ops-job-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--ops-shadow-hover);
+  border-color: var(--ops-accent);
+}
+
+.ops-job-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ops-job-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ops-muted);
+}
+
+.ops-job-card-result {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--ops-border);
+  font-size: 12.5px;
+  word-break: break-word;
 }
 
 .ops-field {
@@ -375,10 +436,10 @@ body {
   object-fit: contain;
 }
 
-/* ---- CardGridView: Civitai 風カードグリッド（docs/analysis/UIフォーマット_カードグリッド.md） ---- */
+/* ---- CardGridView: 上16:9メディア＋下情報カード構成（cheacker_tool.html スタイル統一） ---- */
 
 .ops-cg-panel {
-  padding: 10px 14px;
+  padding: 12px 16px;
 }
 
 .ops-cg-panel-bar {
@@ -415,7 +476,7 @@ body {
 }
 
 .ops-cg-grid {
-  --ops-cg-gap: 16px;
+  --ops-cg-gap: 18px;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -423,28 +484,37 @@ body {
   gap: var(--ops-cg-gap);
   /* 最大 --ops-cg-cols 列。セル幅が --ops-cg-min を下回る幅では列数を自動で減らす */
   grid-template-columns: repeat(auto-fill,
-      minmax(max(var(--ops-cg-min, 220px), calc((100% - (var(--ops-cg-cols, 4) - 1) * var(--ops-cg-gap)) / var(--ops-cg-cols, 4))),
+      minmax(max(var(--ops-cg-min, 240px), calc((100% - (var(--ops-cg-cols, 4) - 1) * var(--ops-cg-gap)) / var(--ops-cg-cols, 4))),
         1fr));
 }
 
 .ops-cg-cell {
   min-width: 0;
+  display: flex;
 }
 
 .ops-cg-card {
-  position: relative;
-  display: block;
+  display: flex;
+  flex-direction: column;
   width: 100%;
+  height: 100%;
   padding: 0;
-  border: none;
+  border: 1px solid var(--ops-border);
   border-radius: var(--ops-radius);
   overflow: hidden;
-  background: var(--ops-surface-alt);
-  color: #ffffff;
+  background: var(--ops-surface);
+  color: var(--ops-text);
   text-align: left;
   font: inherit;
   cursor: pointer;
   box-shadow: var(--ops-shadow);
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.ops-cg-card:hover {
+  transform: translateY(-4px);
+  box-shadow: var(--ops-shadow-hover);
+  border-color: var(--ops-accent);
 }
 
 .ops-cg-card:focus-visible {
@@ -453,11 +523,15 @@ body {
 }
 
 .ops-cg-media {
-  position: absolute;
-  inset: 0;
+  position: relative;
+  width: 100%;
+  flex-shrink: 0;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
+  background: var(--ops-surface-alt);
+  border-bottom: 1px solid var(--ops-border);
   color: var(--ops-muted);
   font-size: 13px;
 }
@@ -472,7 +546,7 @@ body {
 
 .ops-cg-card:hover .ops-cg-media img,
 .ops-cg-card:focus-visible .ops-cg-media img {
-  transform: scale(1.05);
+  transform: scale(1.04);
 }
 
 .ops-cg-placeholder {
@@ -481,42 +555,33 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 56px;
+  font-size: 40px;
   font-weight: 800;
-  color: var(--ops-muted);
-  background: linear-gradient(160deg, var(--ops-surface-alt), var(--ops-border));
+  color: var(--ops-accent);
+  background: linear-gradient(135deg, var(--ops-surface-alt), var(--ops-accent-soft));
 }
 
-.ops-cg-overlay {
-  position: absolute;
-  left: 0;
-  width: 100%;
-  z-index: 2;
-  padding: 10px 12px;
+.ops-cg-body {
+  flex: 1;
   display: flex;
-  pointer-events: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  min-width: 0;
 }
 
-.ops-cg-top {
-  top: 0;
+.ops-cg-chips {
+  display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.ops-cg-bottom {
-  bottom: 0;
-  flex-direction: column;
-  gap: 4px;
-  padding-top: 48px;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.72));
-}
-
 .ops-cg-chip {
   padding: 2px 9px;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.45);
-  color: #ffffff;
-  font-size: 13px;
+  border-radius: 999px;
+  background: var(--ops-accent-soft);
+  color: var(--ops-accent);
+  font-size: 11.5px;
   font-weight: 700;
   line-height: 1.5;
 }
@@ -524,7 +589,6 @@ body {
 .ops-cg-title,
 .ops-cg-subtitle,
 .ops-cg-footer {
-  text-shadow: 1px 1px 1px rgba(0, 0, 0, 0.8);
   overflow: hidden;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -534,19 +598,24 @@ body {
 .ops-cg-title {
   font-size: 16px;
   font-weight: 700;
-  line-height: 1.25;
-  -webkit-line-clamp: 3;
+  line-height: 1.3;
+  color: var(--ops-text);
+  -webkit-line-clamp: 2;
 }
 
 .ops-cg-subtitle {
-  font-size: 13px;
-  opacity: 0.9;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: var(--ops-muted);
   -webkit-line-clamp: 2;
 }
 
 .ops-cg-footer {
-  font-size: 13px;
-  opacity: 0.85;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--ops-border);
+  font-size: 12px;
+  color: var(--ops-muted);
   font-variant-numeric: tabular-nums;
   -webkit-line-clamp: 1;
 }
@@ -625,10 +694,15 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  body,
+  .ops-cg-card,
+  .ops-job-card,
   .ops-cg-media img {
     transition: none;
   }
 
+  .ops-cg-card:hover,
+  .ops-job-card:hover,
   .ops-cg-card:hover .ops-cg-media img,
   .ops-cg-card:focus-visible .ops-cg-media img {
     transform: none;

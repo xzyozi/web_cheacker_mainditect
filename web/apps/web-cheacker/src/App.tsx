@@ -108,6 +108,7 @@ function AuthenticatedConsole({
   const [loadingLogs, setLoadingLogs] = useState(false);
 
   const [lightbox, setLightbox] = useState<{ src: string; caption: string } | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
 
   const getToken = useCallback(() => client.tokenStore.getToken(), [client]);
   const effectiveRelayUrl = resolveRelayUrl(relayUrl, relayEnabled, client);
@@ -221,13 +222,28 @@ function AuthenticatedConsole({
     title: urlHostLabel(row.url),
     subtitle: row.url,
     ariaLabel: `${row.url} の詳細を開く`,
-    chips: [row.web_page_type || "未判定"],
+    chips: [
+      row.web_page_type || "未判定",
+      ...(row.css_selector_list.length > 0 ? [`セレクタ ${row.css_selector_list.length}件`] : []),
+    ],
     footer: `更新: ${row.updated_datetime || "-"}`,
     media:
       row.image_filename && selectedProfile ? (
         <AuthImage client={client} srcPath={api.imagePath(selectedProfile, row.image_filename)} alt={row.url} />
       ) : undefined,
   });
+
+  const handleCopyUrl = async (targetUrl: string) => {
+    try {
+      await window.navigator?.clipboard?.writeText(targetUrl);
+      setCopiedUrl(targetUrl);
+      window.setTimeout(() => {
+        setCopiedUrl((prev) => (prev === targetUrl ? null : prev));
+      }, 1500);
+    } catch {
+      // クリップボードAPIが使えない環境では無視する
+    }
+  };
 
   const renderUrlDetail = (row: WatchedUrlRecord) => {
     const imagePath = row.image_filename && selectedProfile ? api.imagePath(selectedProfile, row.image_filename) : null;
@@ -282,7 +298,10 @@ function AuthenticatedConsole({
           </dd>
         </dl>
         {urlError && <div className="ops-alert ops-alert-error">{urlError}</div>}
-        <div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          <button type="button" className="ops-btn" onClick={() => void handleCopyUrl(row.url)}>
+            {copiedUrl === row.url ? "コピー済み" : "URL をコピー"}
+          </button>
           <button type="button" className="ops-btn ops-btn-danger" onClick={() => void handleDeleteUrl(row.url)}>
             この URL を削除
           </button>
