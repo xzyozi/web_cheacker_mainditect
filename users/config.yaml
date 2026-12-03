@@ -19,8 +19,6 @@ notification:
 screenshot:
   # 更新があった場合にスクリーンショットを撮るか (notification.type に関わらず有効)
   enabled: true
-  # メール送信用に一時的に保存するディレクトリ
-  temporary_dir: "temp_image"
   # 永続保存する画像の幅 (ピクセル)
   permanent_width: 1920
   # メール添付用の画像の幅 (ピクセル)
