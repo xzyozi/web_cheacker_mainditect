@@ -177,7 +177,7 @@ def test_dry_run_reports_plan_and_changes_nothing(tmp_path):
     report = migrate_database(db, dry_run=True, now=NOW)
 
     assert report.dry_run and report.backup_path is None
-    assert report.applied == [f"版 1: {migration.MIGRATIONS[0].description}"]
+    assert report.applied == [f"版 {m.version}: {m.description}" for m in migration.MIGRATIONS]
     assert _read(db, "PRAGMA user_version") == [(0,)]
     assert "schema_meta" not in _tables(db)
     assert list(tmp_path.glob("*.bak-*")) == []
@@ -302,75 +302,139 @@ def test_unknown_tables_and_columns_do_not_break_current_code(tmp_path):
 
 @pytest.fixture
 def staged_migrations(monkeypatch):
-    """版 2（互換の印は 1 のまま）と版 3（互換の印を 3 へ上げる）を足した状態にする。"""
+    """今の最新の版の次に、互換の印を上げない版と、互換の印を上げる版を足した状態にする。"""
+    latest = SCHEMA_VERSION
     steps = (
         *migration.MIGRATIONS,
-        Migration(2, "urls に note 列を足す", 1, ("ALTER TABLE urls ADD COLUMN note TEXT",)),
-        Migration(3, "互換でない変更", 3, ("CREATE TABLE IF NOT EXISTS incompatible_change (id INTEGER PRIMARY KEY)",)),
+        Migration(latest + 1, "urls に note 列を足す", 1, ("ALTER TABLE urls ADD COLUMN note TEXT",)),
+        Migration(
+            latest + 2,
+            "互換でない変更",
+            latest + 2,
+            ("CREATE TABLE IF NOT EXISTS incompatible_change (id INTEGER PRIMARY KEY)",),
+        ),
     )
     monkeypatch.setattr(migration, "MIGRATIONS", steps)
-    monkeypatch.setattr(migration, "SCHEMA_VERSION", 3)
+    monkeypatch.setattr(migration, "SCHEMA_VERSION", latest + 2)
     return steps
 
 
 def test_compatibility_mark_rises_only_for_incompatible_changes_and_never_falls(tmp_path, staged_migrations):
     db = tmp_path / "state.db"
     _make_legacy_db(db)
+    top = staged_migrations[-1].version
 
     report = migrate_database(db, now=NOW)
 
     assert report.applied == [f"版 {m.version}: {m.description}" for m in staged_migrations]
-    assert report.min_compatible_version == 3
-    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [("3",)]
+    assert report.min_compatible_version == top
+    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [(str(top),)]
 
-    # 印を下げる移行が続いても、印は下がらない
+    # 印を下げる移行が続いても、印は下がらない（最後の1つ前の版へ戻して、もう一度流す）
     conn = sqlite3.connect(str(db))
-    conn.execute("PRAGMA user_version = 2")
+    conn.execute(f"PRAGMA user_version = {top - 1}")
     conn.commit()
     conn.close()
     migrate_database(db, now=NOW)
-    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [("3",)]
+    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [(str(top),)]
 
 
 def test_compatible_step_keeps_mark_and_older_code_still_opens(tmp_path, monkeypatch):
     db = tmp_path / "state.db"
-    SQLiteStateStore(db)  # 版 1
+    SQLiteStateStore(db)  # 今の最新の版
+    latest = SCHEMA_VERSION
     steps = (
         *migration.MIGRATIONS,
-        Migration(2, "urls に note 列を足す", 1, ("ALTER TABLE urls ADD COLUMN note TEXT",)),
+        Migration(latest + 1, "urls に note 列を足す", 1, ("ALTER TABLE urls ADD COLUMN note TEXT",)),
     )
     monkeypatch.setattr(migration, "MIGRATIONS", steps)
-    monkeypatch.setattr(migration, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(migration, "SCHEMA_VERSION", latest + 1)
     with pytest.raises(SchemaMigrationRequiredError):
         SQLiteStateStore(db)
     migrate_database(db, now=NOW)
     assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [("1",)]
 
-    # 版 1 のコードに戻しても、印が 1 なので開ける
-    monkeypatch.setattr(migration, "MIGRATIONS", steps[:1])
-    monkeypatch.setattr(migration, "SCHEMA_VERSION", 1)
+    # 前の版のコードに戻しても、印が 1 なので開ける
+    monkeypatch.setattr(migration, "MIGRATIONS", steps[:-1])
+    monkeypatch.setattr(migration, "SCHEMA_VERSION", latest)
     SQLiteStateStore(db)
 
 
 def test_cli_dry_run_run_and_error_codes(tmp_path, capsys):
     db = tmp_path / "state.db"
     _make_legacy_db(db, running_jobs=1)
+    # 実際の users/ を取り込まないよう、取り込み元は一時ディレクトリにする
+    base = ["--base-dir", str(tmp_path)]
 
-    assert migrate_cli_main(["--db", str(db), "--dry-run"]) == 0
+    assert migrate_cli_main(["--db", str(db), "--dry-run", *base]) == 0
     out = capsys.readouterr().out
     assert "ドライラン" in out and "--confirm-fail-running-jobs" in out
     assert _read(db, "PRAGMA user_version") == [(0,)]
 
-    assert migrate_cli_main(["--db", str(db)]) == migration.EXIT_MIGRATION_BLOCKED
+    assert migrate_cli_main(["--db", str(db), *base]) == migration.EXIT_MIGRATION_BLOCKED
     assert "未終了のスキャンジョブ" in capsys.readouterr().err
 
-    assert migrate_cli_main(["--db", str(db), "--confirm-fail-running-jobs"]) == 0
+    assert migrate_cli_main(["--db", str(db), "--confirm-fail-running-jobs", *base]) == 0
     out = capsys.readouterr().out
     assert "failed にしました" in out and "バックアップ" in out and "移行が完了しました" in out
 
-    assert migrate_cli_main(["--db", str(db)]) == 0
+    assert migrate_cli_main(["--db", str(db), *base]) == 0
     assert "移行は不要" in capsys.readouterr().out
-    assert migrate_cli_main(["--db", str(tmp_path / "missing.db")]) == 1
+    assert migrate_cli_main(["--db", str(tmp_path / "missing.db"), *base]) == 1
+
+
+def _write_profile_url_file(base, profile, content):
+    path = base / "users" / profile / "cheacker_url.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def test_cli_previews_and_imports_legacy_url_files_once_per_profile(tmp_path, capsys):
+    db = tmp_path / "data" / "state.db"
+    db.parent.mkdir()
+    _make_legacy_db(db)
+    good = _write_profile_url_file(tmp_path, "jav", '[{"url": "https://example.com/from-file", "result_vl": "h"}]')
+    base = ["--base-dir", str(tmp_path)]
+
+    # ドライラン: 取り込む予定を表示するだけで、ファイルも DB も変えない
+    assert migrate_cli_main(["--db", str(db), "--dry-run", *base]) == 0
+    out = capsys.readouterr().out
+    assert "jav: 1 件" in out
+    assert good.exists()
+    assert "url_imports" not in _tables(db)
+
+    assert migrate_cli_main(["--db", str(db), *base]) == 0
+    out = capsys.readouterr().out
+    assert "jav: 追加 1 件" in out and "cheacker_url.json.imported" in out
+    assert not good.exists() and good.with_name("cheacker_url.json.imported").is_file()
+    assert sorted(r[0] for r in _read(db, "SELECT url FROM urls")) == [
+        "https://example.com/a",
+        "https://example.com/from-file",
+    ]
+
+    # 取り込み済みのプロファイルは、ファイルがあっても読み飛ばす
+    _write_profile_url_file(tmp_path, "jav", '[{"url": "https://example.com/again"}]')
+    assert migrate_cli_main(["--db", str(db), *base]) == 0
+    assert "取り込み済みのため、読み飛ばしました" in capsys.readouterr().out
+    assert len(_read(db, "SELECT url FROM urls")) == 2
+
+
+def test_cli_reports_unreadable_legacy_url_file_with_its_own_exit_code(tmp_path, capsys):
+    db = tmp_path / "data" / "state.db"
+    db.parent.mkdir()
+    SQLiteStateStore(db)
+    broken = _write_profile_url_file(tmp_path, "jav", "{broken")
+    base = ["--base-dir", str(tmp_path)]
+
+    # ドライランでも、読めないファイルがあれば、実行前に気づけるよう 81 で終わる
+    assert migrate_cli_main(["--db", str(db), "--dry-run", *base]) == 81
+    assert "jav: 読めません" in capsys.readouterr().out
+
+    assert migrate_cli_main(["--db", str(db), *base]) == 81
+    err = capsys.readouterr().err
+    assert "jav: 取り込めません" in err and "スキャンできません" in err
+    assert broken.exists()
 
 
 def test_server_main_stops_with_migration_exit_code_for_legacy_database(tmp_path, monkeypatch, capsys):
