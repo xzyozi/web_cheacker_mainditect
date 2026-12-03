@@ -1,6 +1,9 @@
 # Normalize repository text and use LF in the working tree.
 * text=auto eol=lf
 
+# Windows batch scripts require CRLF line endings for cmd.exe.
+*.bat text eol=crlf
+
 # Keep this rule file normalized as well.
 /.gitattributes text eol=lf
 

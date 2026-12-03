@@ -134,21 +134,36 @@ pip install ".[quality]"
 
 ## ▶️ 実行方法
 
-`src/` への `PYTHONPATH` 設定や仮想環境・環境ファイルの読み込みを自動で行う起動スクリプトを用意しています（`~/.config/web-cheacker/server.env` やルート直下の `.env` があれば自動で読み込みます）。
+`src/` への `PYTHONPATH` 設定や仮想環境・環境ファイルの読み込みを自動で行う起動スクリプトを用意しています（ルート直下の `.env` や、`~/.config/web-cheacker/server.env` / `%USERPROFILE%\.config\web-cheacker\server.env` があれば自動で読み込みます）。
 
 * **DB スキーマ移行（初回やアップグレード時）:**
   ```bash
+  # macOS / Linux
   ./scripts/migrate_db.sh --dry-run
   ./scripts/migrate_db.sh
   ```
+  ```bat
+  rem Windows (cmd.exe / PowerShell)
+  scripts\migrate_db.bat --dry-run
+  scripts\migrate_db.bat
+  ```
 * **Web API ＋ 管理画面サーバー:**
   ```bash
-  # WCM_AUTH_PASSWORD_HASH / WCM_AUTH_PASSWORD / WCM_AUTH_TOKEN のいずれかが必須
+  # macOS / Linux（WCM_AUTH_PASSWORD_HASH / WCM_AUTH_PASSWORD / WCM_AUTH_TOKEN のいずれかが必須）
   ./scripts/start_web.sh --host 127.0.0.1 --port 8090 --base-path /web-checker
+  ```
+  ```bat
+  rem Windows (cmd.exe / PowerShell)
+  scripts\start_web.bat --host 127.0.0.1 --port 8090 --base-path /web-checker
   ```
 * **スキャン単体実行（ユーザープロファイル名省略時は `jav`）:**
   ```bash
+  # macOS / Linux
   ./scripts/run_scan.sh my_profile
+  ```
+  ```bat
+  rem Windows (cmd.exe / PowerShell)
+  scripts\run_scan.bat my_profile
   ```
 
 直接 Python で起動する場合は、プロジェクトのルートで実行してください（`users/`、`log/`、`data/` はカレントディレクトリ基準で解決されます）。
