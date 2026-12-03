@@ -12,7 +12,10 @@ from .sqlite_store import (
     InvalidUrlError,
     ScanAlreadyRunningError,
     SQLiteStateStore,
+    UrlFileUnreadableError,
+    UrlImportResult,
     atomic_write_text,
+    read_url_file_records,
 )
 
 __all__ = [
@@ -26,6 +29,9 @@ __all__ = [
     "SchemaError",
     "SchemaIncompatibleError",
     "SchemaMigrationRequiredError",
+    "UrlFileUnreadableError",
+    "UrlImportResult",
     "atomic_write_text",
     "migrate_database",
+    "read_url_file_records",
 ]

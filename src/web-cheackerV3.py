@@ -23,6 +23,7 @@ import yaml
 # +----------------------------------------------------------------
 from content_extractor import DOMTreeSt, extract_main_content, quick_extract_content, save_screenshot
 from mail import send_email
+from storage import SchemaError, SQLiteStateStore, UrlFileUnreadableError
 from text_struct import text_struct
 from utils import util_str
 from utils.setup_logger import setup_logger
@@ -67,6 +68,7 @@ class User:
 
         self.directory = os.path.join("users", directory)
 
+        # 旧 cheacker_url.json の場所。URL の状態は SQLite が正本で、このファイルは最初の1回だけ取り込む（ADR-004 2.4）
         self.data_file_path = os.path.join(self.directory, "cheacker_url.json")
         self.data_file_path = os.path.abspath(self.data_file_path)
         self.data_file_path = self.data_file_path.replace(r"\\", "/")
@@ -74,7 +76,6 @@ class User:
         self.json_dir_path = os.path.join(self.directory, "json/")
         self.image_dir_path = os.path.join(self.directory, "data", "images")
 
-        util_str.ensure_file(self.data_file_path)
         util_str.ensure_dir(self.json_dir_path)
         util_str.ensure_dir(self.image_dir_path)
 
@@ -323,37 +324,39 @@ CSV_COLUMN = {
 }
 
 
+# スキャンが書く項目。save_data は、この項目が読み込み時や前回の保存時から変わった行だけを書く
+SCAN_STATE_KEYS = (
+    "url",
+    "result_vl",
+    "updated_datetime",
+    "full_scan_datetime",
+    "css_selector_list",
+    "web_page_type",
+    "image_filename",
+)
+DATA_COLUMNS = ("id", "url", "run_code", *SCAN_STATE_KEYS[1:])
+
+
 class DataManager:
-    def __init__(self, file_path):
-        self.file_path = file_path
+    """URL の状態を `SQLiteStateStore` から読み、スキャン結果の項目だけを URL の行ごとに書く（ADR-004 2.4）。"""
+
+    def __init__(self, store: SQLiteStateStore, profile: str):
+        self.store = store
+        self.profile = profile
         self.lock = threading.Lock()
-        try:
-            with self.lock:
-                self.df = pd.read_json(self.file_path, orient="records", encoding="utf-8")
-        except (FileNotFoundError, ValueError):
-            self.df = pd.DataFrame(
-                columns=[
-                    "url",
-                    "run_code",
-                    "result_vl",
-                    "updated_datetime",
-                    "full_scan_datetime",
-                    "css_selector_list",
-                    "web_page_type",
-                    "image_filename",
-                ]
-            )
 
-        if "css_selector_list" not in self.df.columns:
-            self.df["css_selector_list"] = [[] for _ in range(len(self.df))]
-        if "image_filename" not in self.df.columns:
-            self.df["image_filename"] = ""
-
+        rows = store.list_urls(profile)
+        self.df = pd.DataFrame([{key: row[key] for key in DATA_COLUMNS} for row in rows], columns=list(DATA_COLUMNS))
         self.df = self.df.fillna({"web_page_type": "", "result_vl": "", "full_scan_datetime": "", "image_filename": ""})
         self.df["css_selector_list"] = self.df["css_selector_list"].apply(lambda x: x if isinstance(x, list) else [])
 
         self.before_df = self.df.copy()
+        self._saved_state = {int(row["id"]): self._scan_state(row) for _, row in self.df.iterrows()}
         logger.info(f"Loaded data:\n{self.df}")
+
+    @staticmethod
+    def _scan_state(row) -> dict:
+        return {key: (list(row[key]) if key == "css_selector_list" else row[key]) for key in SCAN_STATE_KEYS}
 
     def get_record_as_dict(self, index: int) -> dict:
         return self.df.loc[index].to_dict()
@@ -417,12 +420,24 @@ class DataManager:
             logger.info(f"Updated image_filename for {url} to {base_filename}")
 
     def save_data(self):
-        """データを保存する。一時ファイルに書き込んでから置き換え、書き込み途中の中断でファイルが壊れないようにする。"""
+        """スキャン結果を保存する。前回の保存から変わった行だけを、URL の行ごとに書く。
+
+        スキャン中に Web で追加された URL は残り、削除された URL は戻らない（行ごとに更新し、全件を書き直さない）。
+        """
         with self.lock:
-            self.df["run_code"] = get_Strdatetime()
-            tmp_path = f"{self.file_path}.tmp"
-            self.df.to_json(tmp_path, orient="records", force_ascii=False, indent=4)
-            os.replace(tmp_path, self.file_path)
+            now = get_Strdatetime()
+            updates = []
+            states: dict[int, dict] = {}
+            for index, row in self.df.iterrows():
+                row_id = int(row["id"])
+                state = self._scan_state(row)
+                states[row_id] = state
+                if state != self._saved_state.get(row_id):
+                    updates.append({"id": row_id, "run_code": now, **state})
+                    self.df.at[index, "run_code"] = now
+            if updates:
+                self.store.update_scan_results(self.profile, updates)
+            self._saved_state = states
 
     def chk_diff(self) -> list:
         # result_vl列を比較して差分を検出
@@ -528,6 +543,14 @@ async def process_url_async(
             error_list.append([url, e, last_entry.line, last_entry.lineno])
 
 
+DEFAULT_STATE_DB_PATH = os.path.join("data", "web_cheacker.db")
+
+
+def state_db_path() -> str:
+    """URL の状態を持つ SQLite のパス。Web API から起動されたときは、環境変数 WCM_DB_PATH で同じ DB を渡される。"""
+    return os.environ.get("WCM_DB_PATH") or DEFAULT_STATE_DB_PATH
+
+
 def _cleanup_temp_dir(temp_dir: str) -> None:
     """一時フォルダが存在する場合は削除する。"""
     if os.path.isdir(temp_dir):
@@ -536,7 +559,8 @@ def _cleanup_temp_dir(temp_dir: str) -> None:
 
 async def main() -> None:
     # 使い方: python web-cheackerV3.py [ユーザー名]（省略時は jav）
-    user = User(sys.argv[1] if len(sys.argv) > 1 else "jav")
+    profile = sys.argv[1] if len(sys.argv) > 1 else "jav"
+    user = User(profile)
     config = user.config
     notification_manager = NotificationManager(user)
 
@@ -544,9 +568,15 @@ async def main() -> None:
     temp_dir = tempfile.mkdtemp(prefix="wcm_temp_")
 
     try:
-        util_str.ensure_file(user.data_file_path)
-
-        data_manager = DataManager(user.data_file_path)
+        store = SQLiteStateStore(state_db_path())
+        import_result = store.import_url_file_once(profile, user.data_file_path)
+        if import_result.status == "imported":
+            logger.info(
+                f"Imported legacy URL file: inserted={import_result.inserted}, updated={import_result.updated}, "
+                f"kept={import_result.kept}, skipped={import_result.skipped_invalid}, "
+                f"renamed_to={import_result.renamed_to}"
+            )
+        data_manager = DataManager(store, profile)
         error_list: list[list[Any]] = []
 
         # 同時実行数を設定から取得
@@ -629,4 +659,10 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except (SchemaError, UrlFileUnreadableError) as exc:
+        # DB のスキーマの版が古い、または URL の取り込み元ファイルが読めない。見分けやすい終了コードで終わる
+        logger.error(str(exc))
+        print(f"エラー: {exc}", file=sys.stderr)
+        raise SystemExit(exc.exit_code) from exc

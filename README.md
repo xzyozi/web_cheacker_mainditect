@@ -25,7 +25,7 @@ main/
 │   │   ├─ cheacker_url.json.sample
 │   │   └─ mail.yaml.sample
 │   └─ {ユーザー名}/        # ユーザーディレクトリ (Git管理対象外、例: 'jav')
-│       ├─ cheacker_url.json  # 監視対象URLとその状態のリスト (JSON配列)
+│       ├─ cheacker_url.json  # 旧版の監視対象URLのリスト (JSON配列)。最初の1回だけ SQLite へ取り込み、取り込んだら名前に .imported が付く
 │       ├─ config.yaml        # このユーザー用のメインアプリケーション設定 (任意・共通設定より優先)
 │       ├─ mail.yaml          # メール通知設定
 │       └─ data/
@@ -92,10 +92,11 @@ pip install ".[quality]"
 3.  **ユーザープロファイルの設定:**
     - `users/`ディレクトリ内に新しいディレクトリを作成します (例: `users/my_profile`)。実プロファイルは `.gitignore` により Git 管理対象外になります。
     - 共通設定として `users/config.yaml` を利用できます。ユーザーごとに設定を上書きしたい場合のみ、`users/my_profile/config.yaml` を作成してください。
-    - `users/sample/` 内の `.sample` ファイルを新しいユーザーディレクトリへコピーし、`.sample` を外して実設定に書き換えます（`cheacker_url.json.sample` → `cheacker_url.json`。メール通知を有効にする場合は `mail.yaml.sample` → `mail.yaml` も設定します）。
+    - `users/sample/` 内の `.sample` ファイルを新しいユーザーディレクトリへコピーし、`.sample` を外して実設定に書き換えます（メール通知を有効にする場合は `mail.yaml.sample` → `mail.yaml` も設定します）。
 
-    **a) `cheacker_url.json`**
-    このファイルには、チェックするURLのリストが含まれています。JSONオブジェクトの配列です。新しいURLの場合、`url`のみを提供すれば十分です。ファイルが無い場合は、空の状態から作成されます。
+    **a) 監視対象URL（SQLite）**
+    監視対象URLとその状態は、`data/web_cheacker.db`（SQLite）が持ちます。URLの追加・削除は Web 管理画面から行います（スキャンの CLI も同じ DB を使うため、Web API が動いていなくてもスキャンできます）。
+    旧版の `users/{ユーザー名}/cheacker_url.json` がある場合は、そのプロファイルを最初に使ったときに、一度だけ DB へ取り込みます。取り込んだファイルは `cheacker_url.json.imported` に名前が変わり、以後は読み書きしません（このファイルを編集しても反映されません）。ファイルが壊れていて読めない場合は、直すか削除するまで、そのプロファイルはスキャンできません（終了コード 81）。以下は、取り込み元のファイルの形式です。JSONオブジェクトの配列で、新しいURLは `url` のみで足ります。
     ```json
     [
       {"url": "https://example.com/news", "run_code": "", "result_vl": "", "updated_datetime": "", "full_scan_datetime": "", "css_selector_list": [], "web_page_type": ""},

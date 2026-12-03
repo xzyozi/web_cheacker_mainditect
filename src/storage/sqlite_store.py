@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import logging
@@ -11,7 +12,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 import uuid
 
@@ -20,6 +21,90 @@ from .migration import ensure_database
 logger = logging.getLogger(__name__)
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+# スキャンが書く項目。url と css_selector_list は別に扱う
+_SCAN_TEXT_FIELDS = (
+    "run_code",
+    "result_vl",
+    "updated_datetime",
+    "full_scan_datetime",
+    "web_page_type",
+    "image_filename",
+)
+
+URL_FILE_UNREADABLE_EXIT_CODE = 81
+
+
+class UrlFileUnreadableError(RuntimeError):
+    """取り込み元の ``cheacker_url.json`` が読めない場合に送出される。直すまで、そのプロファイルはスキャンできない。"""
+
+    exit_code = URL_FILE_UNREADABLE_EXIT_CODE
+
+    def __init__(self, path: Path, reason: str) -> None:
+        self.path = path
+        self.reason = reason
+        super().__init__(
+            f"URL の取り込み元ファイル '{path}' を読めません（{reason}）。"
+            "中身を直すか、不要ならファイルを削除または名前を変えてください。直すまで、このプロファイルのスキャンはできません。"
+        )
+
+
+@dataclass
+class UrlImportResult:
+    """``import_url_file_once`` の結果。"""
+
+    status: Literal["imported", "already_imported", "no_file"]
+    inserted: int = 0
+    updated: int = 0
+    kept: int = 0
+    skipped_invalid: int = 0
+    renamed_to: Path | None = None
+
+
+def _parse_run_code(value: Any) -> datetime | None:
+    """run_code（ISO 8601 の保存時刻）を読む。読めない値は None（取り込みでは最も古いものとして扱う）。"""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def read_url_file_records(json_path: Path) -> tuple[list[dict[str, Any]], int]:
+    """旧 ``cheacker_url.json`` を読み、(レコードの一覧, オブジェクトでない要素の数) を返す。
+
+    空のファイルは 0 件として読む。読めない場合（読み込み・文字コード・JSON の誤り、配列でない）は
+    ``UrlFileUnreadableError`` を送出する。
+    """
+    try:
+        raw_text = json_path.read_text(encoding="utf-8").strip()
+        loaded = json.loads(raw_text) if raw_text else []
+    except (OSError, UnicodeDecodeError) as e:
+        raise UrlFileUnreadableError(json_path, f"読み込みに失敗: {type(e).__name__}") from e
+    except ValueError as e:
+        raise UrlFileUnreadableError(json_path, "JSON として不正") from e
+    if not isinstance(loaded, list):
+        raise UrlFileUnreadableError(json_path, "JSON の配列ではない")
+    records = [item for item in loaded if isinstance(item, dict)]
+    return records, len(loaded) - len(records)
+
+
+def _rename_imported_file(path: Path) -> Path | None:
+    """取り込んだファイルの名前に ``.imported`` を付ける。すでにあれば連番を付け、失敗しても取り込みは有効とする。"""
+    target = path.with_name(f"{path.name}.imported")
+    counter = 1
+    while target.exists():
+        target = path.with_name(f"{path.name}.imported.{counter}")
+        counter += 1
+    try:
+        os.replace(path, target)
+    except OSError as e:
+        logger.warning(f"Could not rename imported file '{path}': {e}")
+        return None
+    return target
 
 
 class InvalidUrlError(ValueError):
@@ -231,6 +316,148 @@ class SQLiteStateStore:
         with closing(self._connect()) as conn:
             ensure_database(conn, self.db_path)
 
+    @staticmethod
+    def _is_imported(conn: sqlite3.Connection, profile: str) -> bool:
+        return conn.execute("SELECT 1 FROM url_imports WHERE profile = ?", (profile,)).fetchone() is not None
+
+    def _merge_url_records(
+        self,
+        conn: sqlite3.Connection,
+        profile: str,
+        records: list[dict[str, Any]],
+        now: str,
+    ) -> UrlImportResult:
+        """取り込む行を DB へ合流させる。DB にない URL は足し、同じ URL は run_code が新しい側の内容を残す。"""
+        result = UrlImportResult(status="imported")
+        existing: dict[str, datetime | None] = {
+            row["url"]: _parse_run_code(row["run_code"])
+            for row in conn.execute("SELECT url, run_code FROM urls WHERE profile = ?", (profile,))
+        }
+        for item in records:
+            try:
+                url = validate_http_url(item.get("url", ""))
+            except InvalidUrlError:
+                logger.warning(f"Skipping invalid URL in profile '{profile}': {item.get('url')!r}")
+                result.skipped_invalid += 1
+                continue
+
+            if url not in existing:
+                if self._insert_url_row(conn, profile, item, now):
+                    existing[url] = _parse_run_code(item.get("run_code"))
+                    result.inserted += 1
+                continue
+
+            file_run = _parse_run_code(item.get("run_code"))
+            db_run = existing[url]
+            if file_run is not None and (db_run is None or file_run > db_run):
+                conn.execute(
+                    """
+                    UPDATE urls
+                    SET run_code = ?, result_vl = ?, updated_datetime = ?, full_scan_datetime = ?,
+                        css_selector_list = ?, web_page_type = ?, image_filename = ?
+                    WHERE profile = ? AND url = ?
+                    """,
+                    (
+                        str(item.get("run_code") or ""),
+                        str(item.get("result_vl") or ""),
+                        str(item.get("updated_datetime") or ""),
+                        str(item.get("full_scan_datetime") or ""),
+                        json.dumps(_parse_selector_list(item.get("css_selector_list")), ensure_ascii=False),
+                        str(item.get("web_page_type") or ""),
+                        str(item.get("image_filename") or ""),
+                        profile,
+                        url,
+                    ),
+                )
+                existing[url] = file_run
+                result.updated += 1
+            else:
+                result.kept += 1
+        return result
+
+    def import_url_file_once(self, profile: str, json_path: str | Path) -> UrlImportResult:
+        """旧 ``cheacker_url.json`` を、プロファイルごとに一度だけ DB へ取り込む（ADR-004 2.4）。
+
+        取り込んだ記録を ``url_imports`` に残し、以後はファイルを読まない。取り込んだファイルは、運用者に知らせるため
+        名前に ``.imported`` を付ける。読めないファイルは取り込まず ``UrlFileUnreadableError`` を送出する。
+        """
+        path = Path(json_path)
+        with closing(self._connect()) as conn:
+            if self._is_imported(conn, profile):
+                return UrlImportResult(status="already_imported")
+            if not path.is_file():
+                return UrlImportResult(status="no_file")
+            records, skipped_non_object = read_url_file_records(path)
+
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if self._is_imported(conn, profile):
+                    conn.execute("COMMIT")
+                    return UrlImportResult(status="already_imported")
+                result = self._merge_url_records(conn, profile, records, _utc_now_iso())
+                result.skipped_invalid += skipped_non_object
+                conn.execute(
+                    "INSERT INTO url_imports (profile, imported_at, source_name, url_count) VALUES (?, ?, ?, ?)",
+                    (profile, _utc_now_iso(), path.name, len(records)),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        result.renamed_to = _rename_imported_file(path)
+        return result
+
+    def update_scan_results(self, profile: str, updates: list[dict[str, Any]]) -> int:
+        """スキャン結果の項目だけを、URL の行（id）ごとに更新する。更新した行数を返す。
+
+        行ごとの更新なので、スキャン中に追加された URL は残り、削除された URL は戻らない（#115）。
+        すでに削除された行は更新しない。``url`` を含む場合は、リダイレクトや最新ページ追従による URL の変更を反映する。
+        """
+        if not updates:
+            return 0
+        changed = 0
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for update in updates:
+                    changed += self._update_scan_row(conn, profile, update)
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return changed
+
+    @staticmethod
+    def _update_scan_row(conn: sqlite3.Connection, profile: str, update: dict[str, Any]) -> int:
+        fields: dict[str, Any] = {key: str(update[key] or "") for key in _SCAN_TEXT_FIELDS if key in update}
+        if "css_selector_list" in update:
+            fields["css_selector_list"] = json.dumps(
+                _parse_selector_list(update["css_selector_list"]), ensure_ascii=False
+            )
+        new_url: str | None = None
+        if "url" in update:
+            try:
+                new_url = validate_http_url(update["url"])
+            except InvalidUrlError:
+                logger.warning(f"Ignoring invalid URL change for profile '{profile}': {update['url']!r}")
+        if not fields and new_url is None:
+            return 0
+
+        def _run(with_url: bool) -> int:
+            assignments = dict(fields)
+            if with_url and new_url is not None:
+                assignments["url"] = new_url
+            columns = ", ".join(f"{name} = ?" for name in assignments)
+            params = [*assignments.values(), int(update["id"]), profile]
+            return conn.execute(f"UPDATE urls SET {columns} WHERE id = ? AND profile = ?", params).rowcount
+
+        try:
+            return _run(with_url=True)
+        except sqlite3.IntegrityError:
+            # 変更先の URL がすでに別の行にある。URL の変更だけをやめ、スキャン結果は残す
+            logger.warning(f"URL change skipped because it is already registered: {new_url!r} (profile '{profile}')")
+            return _run(with_url=False) if fields else 0
+
     def _insert_url_row(
         self,
         conn: sqlite3.Connection,
@@ -268,85 +495,6 @@ class SQLiteStateStore:
             ),
         )
         return cursor.rowcount > 0
-
-    @staticmethod
-    def _read_json_records(json_path: Path) -> list[dict[str, Any]] | None:
-        if not json_path.is_file():
-            return None
-        try:
-            raw_text = json_path.read_text(encoding="utf-8").strip()
-            if not raw_text:
-                return []
-            loaded = json.loads(raw_text)
-        except (OSError, UnicodeDecodeError, ValueError) as e:
-            logger.warning(f"Could not read JSON file '{json_path}': {e}")
-            return None
-        if not isinstance(loaded, list):
-            return None
-        return [item for item in loaded if isinstance(item, dict)]
-
-    def import_urls_from_json_if_empty(self, profile: str, json_path: str | Path) -> int:
-        """対象プロファイルのレコードが DB に無い場合のみ既存 cheacker_url.json を取り込む。"""
-        path = Path(json_path)
-        records = self._read_json_records(path)
-        if not records:
-            return 0
-
-        now = _utc_now_iso()
-        inserted = 0
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                existing = conn.execute("SELECT COUNT(*) FROM urls WHERE profile = ?", (profile,)).fetchone()[0]
-                if existing > 0:
-                    conn.execute("COMMIT")
-                    return 0
-                for item in records:
-                    if self._insert_url_row(conn, profile, item, now):
-                        inserted += 1
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
-        return inserted
-
-    def sync_urls_from_json(self, profile: str, json_path: str | Path) -> list[dict[str, Any]]:
-        """CLI スキャン完了後の cheacker_url.json で DB の該当プロファイル状態を同期する。"""
-        records = self._read_json_records(Path(json_path))
-        if records is None:
-            return self.list_urls(profile)
-
-        now = _utc_now_iso()
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                conn.execute("DELETE FROM urls WHERE profile = ?", (profile,))
-                for item in records:
-                    self._insert_url_row(conn, profile, item, now)
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
-        return self.list_urls(profile)
-
-    def export_urls_to_json(self, profile: str, json_path: str | Path) -> None:
-        """DB の該当プロファイル一覧を既存の cheacker_url.json 形式へ原子的に書き出す。"""
-        target = Path(json_path)
-        rows = self.list_urls(profile)
-        payload = [
-            {
-                "url": r["url"],
-                "run_code": r["run_code"],
-                "result_vl": r["result_vl"],
-                "updated_datetime": r["updated_datetime"],
-                "full_scan_datetime": r["full_scan_datetime"],
-                "css_selector_list": r["css_selector_list"],
-                "web_page_type": r["web_page_type"],
-                "image_filename": r["image_filename"],
-            }
-            for r in rows
-        ]
-        atomic_write_text(target, json.dumps(payload, ensure_ascii=False, indent=4))
 
     def list_urls(self, profile: str) -> list[dict[str, Any]]:
         """指定プロファイルの監視 URL 一覧を登録順で返す。"""

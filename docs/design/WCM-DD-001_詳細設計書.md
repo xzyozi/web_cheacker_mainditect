@@ -5,7 +5,7 @@ document_number: "WCM-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "draft"
-version: "0.12"
+version: "0.13"
 created_at: "2026-11-24"
 updated_at: "2026-12-03"
 author: "xzyozi"
@@ -31,13 +31,13 @@ related_documents:
 
 ### 1.1 本書の目的と範囲
 
-WCM-BD-001 で定義した構成要素（C-001〜C-012）の内部制御を定義する。永続化される形式（`cheacker_url.json`、`data/web_cheacker.db` など）は WCM-DS-001 を正本とし、本書では参照だけを行う。
+WCM-BD-001 で定義した構成要素（C-001〜C-012）の内部制御を定義する。永続化される形式（`data/web_cheacker.db` など）は WCM-DS-001 を正本とし、本書では参照だけを行う。
 
 ### 1.2 本書のSSOT範囲と文書境界
 
 - **本書の正本範囲**: `module_behavior`。制御フロー、関数契約、DTO、状態遷移、エラー・再試行を定義する。
 - **基本設計との境界**: 全体方針・責務・依存方向・閉域公開境界は WCM-BD-001 を正本とする。
-- **データ構造との境界**: 保存形式、SQLite スキーマ、双方向同期仕様、原子書き込みは WCM-DS-001 を正本とする。
+- **データ構造との境界**: 保存形式、SQLite スキーマ、旧ファイルの取り込み規則、原子書き込みは WCM-DS-001 を正本とする。
 - **外部公開**: 第三者システム向けの外部公開機能は無い。Web 管理画面向けの HTTP API（`/api/*`）は Tailscale 閉域網内で利用する運用者専用インターフェースとして、独立した IF 仕様書は作成せず本書（3.11〜3.12）で認証・エンドポイント契約を定義する。外部システム（Webサイト、SMTP、Google検索）との接続契約は 3.4〜3.9 の各節に記載する。
 - **テスト**: 本書は機能テスト要件（TR-xxx）のみ定義する。テストケースと結果は [テスト設計書](../test/test_design_content_extractor.md) と今後作成するテスト計画・結果報告書を正本とする。
 
@@ -58,7 +58,7 @@ WCM-BD-001 で定義した構成要素（C-001〜C-012）の内部制御を定�
 | F-011  | 検索妥当性検証                                             | `search_quality/search_and_validate.py`                                                                                           | 内部（単体実行） | 3.8  |
 | F-012  | 通知（更新・エラー）                                       | `NotificationManager`、`send_email`、`generate_html`                                                                              | 内部             | 3.9  |
 | F-013  | 横断基盤（ログ・パス作成・JSON保存）                       | `utils.setup_logger`、`utils.util_str`、`utils.file_handler`                                                                      | 内部             | 3.10 |
-| F-014  | SQLite状態・ジョブ永続化とJSON同期、スキーマの版管理と移行 | `src/storage/sqlite_store.py` (`SQLiteStateStore`, `atomic_write_text`)、`src/storage/migration.py`、`src/storage/migrate_cli.py` | 内部             | 3.11 |
+| F-014  | SQLite状態・ジョブ永続化、旧URLファイルの取り込み、スキーマの版管理と移行 | `src/storage/sqlite_store.py` (`SQLiteStateStore`, `atomic_write_text`)、`src/storage/migration.py`、`src/storage/migrate_cli.py` | 内部             | 3.11 |
 | F-015  | Web API認証・署名トークン管理                              | `src/web_api/auth.py` (`AuthConfig`, `hash_password`)                                                                             | 内部             | 3.11 |
 | F-016  | Web APIサーバー・ジョブ実行・SPA配信                       | `src/web_api/server.py` (`create_app`, `_auth_middleware`, `_LoginRateLimiter`)                                                   | 閉域管理UI向け   | 3.12 |
 | F-017  | Web管理フロントエンド・状態同期                            | `web/packages/ops-ui-kit`、`web/apps/web-cheacker`                                                                                | 閉域管理UI       | 3.13 |
@@ -67,11 +67,10 @@ WCM-BD-001 で定義した構成要素（C-001〜C-012）の内部制御を定�
 
 [ADR-004](../adr/ADR-004_web-ui-data-ownership-and-change-notification.md) と [ADR-005](../adr/ADR-005_db-schema-migration-and-compatibility.md) の決定のうち、本書の範囲に当たる変更を示す。2章以降は現行実装のままとし、各作業の実装と同時に該当する節を書き換えて、本節の行を消す。作業の番号（D-1〜D-8）は WCM-BD-001 §1.4 で定義する。間隔や時間切れなどの具体的な値は、各作業で実装とあわせて決める。
 
-ADR-004 2.2（認証なしの起動を認めない）は実装済みであり、3.12 と TR-031 に反映済みである。D-1（スキーマの版管理・互換の印・移行）も実装済みであり、3.11、3.12、6章、TR-036、TR-037 に反映した。D-2〜D-6 がスキーマを変えるときは、`MIGRATIONS` に版を1つ足し、WCM-DS-001 §11.4 に確認結果を書く。
+ADR-004 2.2（認証なしの起動を認めない）は実装済みであり、3.12 と TR-031 に反映済みである。D-1（スキーマの版管理・互換の印・移行）も実装済みであり、3.11、3.12、6章、TR-036、TR-037 に反映した。D-2〜D-6 がスキーマを変えるときは、`MIGRATIONS` に版を1つ足し、WCM-DS-001 §11.4 に確認結果を書く。 D-2（監視 URL の正本の一本化、#115）も実装済みであり、3.1、3.2、3.11、3.12、6章、TR-038 に反映した。
 
 | 作業 | 本書で書き換える節           | 変更の内容                                                                                                                                                                                                                                                                                                                                                                                                                                         | 正本                     |
 | :--- | :--------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------- |
-| D-2  | 1.3、3.1、3.2、3.11、3.12、7 | `DataManager` は `cheacker_url.json` でなく `SQLiteStateStore` を読み書きし、スキャン結果の項目だけを URL の行ごとに書く。`import_urls_from_json_if_empty`、`sync_urls_from_json`、`export_urls_to_json` を、プロファイルごとに一度だけの取り込みに置き換える。読めないファイルがあるプロファイルのスキャンを断る                                                                                                                                  | ADR-004 2.4              |
 | D-3  | 3.2、3.12、4.3、6、7         | 設定の解決を節ごとにする（プロファイルの行がなければ共通の設定の節）。`PUT /api/profiles/{profile}/config` を、変えた節と節ごとの版番号を送る `PATCH` に置き換える。版番号が1つでも違えば何も保存せず 409 を返し、値の `null` は共通の設定に戻す。許可する節の一覧と値の検査を、正本サーバーと CLI で共有する                                                                                                                                      | ADR-004 2.4              |
 | D-4  | 3.12、3.13、4.3、7           | SSE の通知の口を足す。REST と同じ `Authorization` ヘッダーで認証し、接続直後にすべての版番号と正本サーバーの起動 ID、以後は変わった版番号を送る。ping を送り、トークンの期限で接続を閉じる。REST の応答に、データと同じ読み取りのトランザクションで読んだ版番号を付ける。画面は版番号を比べて種類ごとに取り直し、起動 ID が変われば全部を取り直す。2秒ごとのジョブの取り直しをやめ、保存していない設定の節は上書きせずに知らせる                   | ADR-004 2.5              |
 | D-5  | 3.1、3.11、3.12、5、6、7     | ジョブは CLI が持つ。直接起動した CLI は自分で登録し、正本サーバーが起動した CLI はジョブを ID で引き継ぐ。生きていることを示す時刻を更新し、時間切れのジョブは条件付きの更新で `failed` にする。結果の書き込みとジョブの終了は、自分のジョブがまだ `running` であることを同じトランザクションで確かめてから行う。起動時の `fail_interrupted_jobs` をやめ、停止時は起動した CLI の終了を待ってから条件付きで `failed` にする。取り消しの操作を足す | ADR-004 2.6              |
@@ -150,7 +149,7 @@ sequenceDiagram
 | :--- | :---------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------- |
 | 1    | `User` を生成する。`users/` 配下のディレクトリと必要ファイルを自動作成し、設定を読み込む。`notification.type=email` の場合のみ `mail.yaml` を読み込む | メール通知有効時に `mail.yaml` が無い場合は例外で終了する |
 | 2    | `tempfile.mkdtemp(prefix="wcm_temp_")` で実行ごとに隔離された一時ディレクトリを生成する（設定値 `screenshot.temporary_dir` は参照・削除しない）       | -                                                         |
-| 3    | `DataManager` を生成し、各行の URL が空でないものにタスクを作る                                                                                       | -                                                         |
+| 3    | `SQLiteStateStore`（環境変数 `WCM_DB_PATH`、無ければ `data/web_cheacker.db`）を開き（スキーマの版が古ければ終了コード 78）、旧 `cheacker_url.json` を一度だけ取り込み（読めなければ終了コード 81）、`DataManager` を生成して、各行の URL が空でないものにタスクを作る                                                                                       | -                                                         |
 | 4    | `scan.worker_threads`（既定2）個のセマフォで同時実行数を制限し、`asyncio.gather` で全完了を待つ                                                       | 個別失敗は 3.3 で隔離済み                                 |
 | 5    | `save_data` で保存し、`chk_diff` で差分URLを得る                                                                                                      | -                                                         |
 | 6    | 差分があり `screenshot.enabled` が真なら、メール用（`email_width`、既定500）と永続用（`permanent_width`、既定1920）の2回撮影する                      | 個別URLの失敗は `None` で返り、処理は続く                 |
@@ -167,7 +166,7 @@ sequenceDiagram
 | 項目       | 内容                                                                                                                                          |
 | :--------- | :-------------------------------------------------------------------------------------------------------------------------------------------- |
 | 入力       | ユーザーディレクトリ名                                                                                                                        |
-| 副作用     | `users/`、`users/<名前>/cheacker_url.json`、`json/`、`data/images` を無ければ作成する                                                         |
+| 副作用     | `users/`、`json/`、`data/images` を無ければ作成する（`cheacker_url.json` は作らない）                                                         |
 | 設定の解決 | `users/<名前>/config.yaml` を優先し、無ければ `users/config.yaml`、どちらも無ければ警告して空設定。YAML不正・読込失敗時はエラーを記録し空設定 |
 | 通知送信   | `mail.yaml` の `gmail.receiver_mail` 宛に `send_email` を呼ぶ。`mail.yaml` が空（None）の場合は送信せず警告する                               |
 
@@ -175,14 +174,14 @@ sequenceDiagram
 
 | 操作                         | 契約                                                                                                                                                                                                                                                                                                                                               |
 | :--------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 生成                         | JSONを読み込む。ファイルが無い・不正な場合は、必須列を持つ空の表で開始する。`css_selector_list` と `image_filename` の列が不足していれば補う。欠損値は、`web_page_type`、`result_vl`、`full_scan_datetime`、`image_filename` について空文字へ置換し、`css_selector_list` がリストでなければ空リストにする。読込直後の複製を `before_df` に保持する |
+| 生成 | `DataManager(store, profile)`。`SQLiteStateStore.list_urls(profile)` で自分のプロファイルの URL を読み、`id`、`url`、`run_code`、`result_vl`、`updated_datetime`、`full_scan_datetime`、`css_selector_list`、`web_page_type`、`image_filename` の列を持つ表にする。URL が0件でも、これらの列を持つ空の表で開始する。null は空文字、`css_selector_list` がリストでなければ空リストにする。読み込み直後の複製を `before_df`（差分の比較用）と、前回の保存時の状態（変更行の判定用）に保持する |
 | `get_record_as_dict`         | 行を辞書で返す                                                                                                                                                                                                                                                                                                                                     |
 | `update_scan_result`         | `result_vl`（`links` のSHA-256）、`updated_datetime`、`css_selector_list`、`web_page_type` を更新し、URLが変わっていれば URL も更新する                                                                                                                                                                                                            |
 | `update_scan_metadata`       | ハッシュ未変化時に、`css_selector_list`、`web_page_type`、および変更された場合の URL のみを更新する（`result_vl` と `updated_datetime` は保持する）                                                                                                                                                                                                |
 | `update_full_scan_timestamp` | `full_scan_datetime` のみ現在時刻にする                                                                                                                                                                                                                                                                                                            |
 | `clear_scan_data`            | `css_selector_list` を空にし、`full_scan_datetime` を空にする（次回Fullスキャンを促す）。`result_vl` と `updated_datetime` は変更しない                                                                                                                                                                                                            |
 | `update_image_filename`      | URLが一致する行の `image_filename` に、パスを除いたファイル名を設定する                                                                                                                                                                                                                                                                            |
-| `save_data`                  | ロックを取り、全行の `run_code` を現在時刻にし、`<保存先>.tmp` へ書いてから置換する（WCM-DS-001 §4）                                                                                                                                                                                                                                               |
+| `save_data` | ロックを取り、読み込み時または前回の保存から、スキャン結果の項目（`url`、`result_vl`、`updated_datetime`、`full_scan_datetime`、`css_selector_list`、`web_page_type`、`image_filename`）が変わった行だけを集め、その行の `run_code` を現在時刻にして、`SQLiteStateStore.update_scan_results` で `id` ごとに書く（WCM-DS-001 §4、§11.3）。変わった行がなければ DB に触れない。書き込みに失敗したときは例外を送出し、保存の状態を進めないので、次の保存で再度書く |
 | `chk_diff`                   | `result_vl` が `before_df` と異なる行のURLを返す。初回（`result_vl` が空）のURLは、ハッシュが設定されるため差分として扱う                                                                                                                                                                                                                          |
 
 注: `update_record_from_dom_tree` は `update_scan_result` とほぼ同じ内容を持つが、互換・単体テスト維持のため保持しており、現行の本流からは呼ばれない。同様に、`web-cheackerV3.py` のローカルの `save_json`、`get_last_modified`、`remove_encoded_chars`、`CSV_COLUMN` と各種パス定数も補助・互換定義として保持し、本流からは呼ばれない。
@@ -381,9 +380,8 @@ flowchart TD
 
 | メソッド / 操作                                                                                                                                                                                       | 契約・制御内容                                                                                                                                                                                                                                                                       | 例外・境界挙動                                                                         |
 | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
-| `import_urls_from_json_if_empty(profile, json_path)`                                                                                                                                                  | `BEGIN IMMEDIATE` 内で `urls` の対象プロファイル件数が 0 のときのみ `cheacker_url.json` を読込、`INSERT OR IGNORE` で取り込む                                                                                                                                                        | JSON 不在・読込失敗・空時は 0 件。不正 URL 行は警告ログを出してスキップ                |
-| `sync_urls_from_json(profile, json_path)`                                                                                                                                                             | `BEGIN IMMEDIATE` 内で対象プロファイルの `urls` を削除し、CLI スキャン後の `cheacker_url.json` 全行を再挿入する                                                                                                                                                                      | JSON 読込不可（`None`）時は既存 DB 行を変更せず `list_urls` を返す                     |
-| `export_urls_to_json(profile, json_path)`                                                                                                                                                             | `list_urls(profile)` の結果を `cheacker_url.json` 互換の 8 キー JSON 配列（インデント 4、UTF-8）へ整形し `atomic_write_text` で書き出す                                                                                                                                              | -                                                                                      |
+| `import_url_file_once(profile, json_path)` | 旧 `cheacker_url.json` を、プロファイルごとに一度だけ取り込む。`url_imports` に記録があれば読まない（`already_imported`）。ファイルが無ければ何も記録しない（`no_file`）。ファイルを読み、`BEGIN IMMEDIATE` の中で記録を確かめ直してから、DB にない URL を足し、同じ URL は `run_code` が新しい側の内容を残し、`url_imports` に記録する。コミットのあと、ファイルの名前に `.imported`（あれば `.imported.1` から連番）を付ける。結果は `UrlImportResult`（追加・更新・DB を残した・無視した件数、変更後の名前） | 読めないファイルは `UrlFileUnreadableError`（終了コード 81）。ファイルも DB も変えない。名前の変更に失敗しても取り込みは有効（警告ログ） |
+| `update_scan_results(profile, updates)` | スキャン結果の項目を、`updates` の各要素の `id`（と `profile`）の行だけ、`BEGIN IMMEDIATE` の中で更新する。更新できる項目は `run_code`、`result_vl`、`updated_datetime`、`full_scan_datetime`、`css_selector_list`、`web_page_type`、`image_filename`、`url`。更新した行数を返す。すでに削除された行は何も更新せず、追加された行には触れない（#115） | `url` の変更先がすでに別の行にある場合は、`url` の変更だけをやめて他の項目を書く（警告ログ）。不正な `url` は変更を無視する。失敗したときは ROLLBACK |
 | `list_urls(profile)`                                                                                                                                                                                  | 対象プロファイルの監視 URL を `id ASC` で正規化済み辞書リストとして返す                                                                                                                                                                                                              | `css_selector_list` は JSON 文字列から `list[str]` へ復号                              |
 | `add_url(profile, url)`                                                                                                                                                                               | `validate_http_url` 検証後に `urls` へ挿入し、作成レコードを返す                                                                                                                                                                                                                     | 重複（`UNIQUE(profile, url)` 違反）時は `DuplicateUrlError`                            |
 | `delete_url(profile, url)`                                                                                                                                                                            | 対象プロファイル・URL の行を削除し、削除有無（真偽）を返す                                                                                                                                                                                                                           | -                                                                                      |
@@ -455,7 +453,7 @@ flowchart TD
    - クライアント IP（`request.remote or "unknown"`）単位のスライディングウィンドウ（既定 `max_attempts=5`、`window_seconds=60.0`、`fail_delay_seconds=0.5`）。
    - ウィンドウ内の失敗回数が上限以上なら認証検証前に `429 rate_limited` と `Retry-After` ヘッダを返す。パスワード不一致時は失敗時刻を記録し、`fail_delay_seconds` スリープしてから `401 invalid_credentials` を返す。成功時はカウンタを `reset` する。
 6. **非同期スレッド退避（`asyncio.to_thread`）**:
-   - SQLite 操作（URL 一覧/追加/削除、ジョブ登録/完了、JSON 同期）、`config.yaml` 読み書き、`atomic_write_text`、ログ一覧取得・末尾読取はすべて `asyncio.to_thread` へ逃がし、aiohttp イベントループをブロックしない。
+   - SQLite 操作（旧ファイルの取り込み、URL 一覧/追加/削除、ジョブ登録/完了）、`config.yaml` 読み書き、`atomic_write_text`、ログ一覧取得・末尾読取はすべて `asyncio.to_thread` へ逃がし、aiohttp イベントループをブロックしない。
 7. **入力・パス検証**:
    - プロファイル名は `_PROFILE_RE`（`[A-Za-z0-9_-]{1,64}`）一致かつ `_RESERVED_PROFILES`（`{"sample"}`）除外、さらに `users/<profile>` が `users/` 配下の実在ディレクトリであることを `is_relative_to` で検証する（不正・不在時は `404 profile_not_found`）。
    - 画像およびログの `filename` は `_resolve_safe_child` で空・`.`・`..`・`/`・`\` を拒否し `is_relative_to` でディレクトリトラバーサルを遮断する（不正時 `400 invalid_filename`）。
@@ -467,23 +465,21 @@ sequenceDiagram
     participant C as Web UI / Client
     participant API as Web API / _handle_start_scan
     participant DB as SQLiteStateStore
-    participant FS as cheacker_url.json
     participant Sub as web-cheackerV3.py
 
     C->>API: POST /api/profiles/profile/scans
-    API->>DB: import_urls_from_json_if_empty + try_create_running_job
+    API->>DB: import_url_file_once（読めなければ 409 url_file_unreadable）+ try_create_running_job
     alt 実行中ジョブあり
         DB-->>API: ScanAlreadyRunningError
         API-->>C: 409 scan_already_running
     else 開始可能
         DB-->>API: job（status=running）
-        API->>FS: export_urls_to_json（atomic_write_text）
         API->>API: create_task（_execute_scan_job）& track
         API-->>C: 202 Accepted（job）
-        API->>Sub: subprocess_exec（sys.executable, web-cheackerV3.py, profile）
+        API->>Sub: subprocess_exec（sys.executable, web-cheackerV3.py, profile、環境変数 WCM_DB_PATH）`n        Sub->>DB: スキャン結果を URL の行ごとに更新（update_scan_results）
         alt exit_code == 0
             Sub-->>API: 正常終了（0）
-            API->>DB: sync_urls_from_json -> finish_job（succeeded）
+            API->>DB: list_urls（件数）-> finish_job（succeeded）
         else exit_code != 0 / 例外 / CancelledError
             Sub-->>API: 非0終了または中断
             API->>DB: finish_job（failed）
@@ -491,7 +487,7 @@ sequenceDiagram
     end
 ```
 
-- ジョブ登録後の `export_urls_to_json` 等で失敗した場合は、`except Exception` で直ちに `finish_job(status="failed")` を呼び、`running` 状態で取り残されるのを防ぐ。
+- ジョブ登録後のタスク開始等で失敗した場合は、`except Exception` で直ちに `finish_job(status="failed")` を呼び、`running` 状態で取り残されるのを防ぐ。
 
 #### ログ末尾読取（`_read_log_tail`）と静的SPA配信（`_make_static_handler`）
 
@@ -506,14 +502,14 @@ sequenceDiagram
 | `POST /api/auth/login`                                                                                                                                                |                           不要                           | JSON `{password}`                          | `200 {token, token_type, expires_at}`                | `400`, `401`, `429`        | パスワード検証・署名トークン発行（レート制限付）                       |
 | `GET /api/auth/me`                                                                                                                                                    |                           必須                           | Bearer トークン                            | `200 {subject}`                                      | `401`                      | 現在の認証主体確認                                                     |
 | `GET /api/profiles`                                                                                                                                                   |                           必須                           | なし                                       | `200 {profiles}`                                     | `401`                      | `users/` 配下の有効プロファイル名一覧取得                              |
-| `GET /api/profiles/{profile}/urls`                                                                                                                                    |                           必須                           | パス `profile`                             | `200 {profile, urls}`                                | `401`, `404`               | 空時 JSON 取込後に DB から URL 一覧返却                                |
-| `POST /api/profiles/{profile}/urls`                                                                                                                                   |                           必須                           | JSON `{url}`                               | `201 {profile, item}`                                | `400`, `401`, `404`, `409` | URL 検証・DB 追加・`cheacker_url.json` 原子書出                        |
-| `DELETE /api/profiles/{profile}/urls`                                                                                                                                 |                           必須                           | クエリ `url`                               | `200 {deleted, url}`                                 | `400`, `401`, `404`        | DB 削除・`cheacker_url.json` 原子書出                                  |
+| `GET /api/profiles/{profile}/urls`                                                                                                                                    |                           必須                           | パス `profile`                             | `200 {profile, urls}`                                | `401`, `404`               | 旧 cheacker_url.json を一度だけ取り込んだ後、DB から URL 一覧返却（読めないファイルは警告のみ）                                |
+| `POST /api/profiles/{profile}/urls`                                                                                                                                   |                           必須                           | JSON `{url}`                               | `201 {profile, item}`                                | `400`, `401`, `404`, `409` | URL 検証・DB 追加                        |
+| `DELETE /api/profiles/{profile}/urls`                                                                                                                                 |                           必須                           | クエリ `url`                               | `200 {deleted, url}`                                 | `400`, `401`, `404`        | DB 削除                                  |
 | `GET /api/profiles/{profile}/config`                                                                                                                                  |                           必須                           | パス `profile`                             | `200 {profile, source, config}`                      | `401`, `404`, `500`        | `users/<profile>/config.yaml` → `users/config.yaml` → 空の優先順で取得 |
 | `PUT /api/profiles/{profile}/config`                                                                                                                                  |                           必須                           | JSON `{config}`（または直下オブジェクト）  | `200 {profile, source, config}`                      | `400`, `401`, `404`        | `scan`/`notification`/`screenshot` のみ許可し `atomic_write_text` 保存 |
 | `GET /api/profiles/{profile}/images/{filename}`                                                                                                                       |                           必須                           | パス `profile`, `filename`                 | `200`（画像バイナリ）                                | `400`, `401`, `404`        | `users/<profile>/data/images/<filename>` 配信                          |
 | `GET /api/profiles/{profile}/scans`                                                                                                                                   |                           必須                           | パス `profile`                             | `200 {profile, jobs}`                                | `401`, `404`               | プロファイル別スキャンジョブ履歴一覧（最大20件、降順）                 |
-| `POST /api/profiles/{profile}/scans`                                                                                                                                  |                           必須                           | パス `profile`                             | `202 {job}`                                          | `401`, `404`, `409`, `500` | 二重起動排他・JSON 書出・非同期スキャン起動                            |
+| `POST /api/profiles/{profile}/scans`                                                                                                                                  |                           必須                           | パス `profile`                             | `202 {job}`                                          | `401`, `404`, `409`, `500` | 旧ファイルの取り込み確認（読めなければ 409 `url_file_unreadable`）・二重起動排他・非同期スキャン起動（スキャンの CLI が DB へ直接書く）                            |
 | `GET /api/scans/{job_id}`                                                                                                                                             |                           必須                           | パス `job_id`                              | `200 {job}`                                          | `401`, `404`               | 単一スキャンジョブ状態取得                                             |
 | `GET /api/logs`                                                                                                                                                       |                           必須                           | なし                                       | `200 {logs}`                                         | `401`                      | `log/*.log` メタ情報一覧（最新 50 件）                                 |
 | `GET /api/logs/{filename}`                                                                                                                                            |                           必須                           | パス `filename`, クエリ `tail`（既定 200） | `200 {name, lines, total_lines}`                     | `400`, `401`, `404`        | ログ末尾行（1〜2000 行）と総行数を返却                                 |
@@ -580,7 +576,7 @@ sequenceDiagram
 
 ## 5. 状態遷移
 
-URL1件の状態（`cheacker_url.json` の1行）は、保存値の組み合わせで次のように遷移する。保存値は WCM-DS-001 を正本とする。
+URL1件の状態（`urls` の1行）は、保存値の組み合わせで次のように遷移する。保存値は WCM-DS-001 を正本とする。
 
 ```mermaid
 stateDiagram-v2
@@ -626,6 +622,7 @@ stateDiagram-v2
 | 撮影失敗                                   | `save_screenshot`                              | 3回再試行後 `None`。通知本文は「スクリーンショット取得失敗」と表示                        | メール本文                       |
 | メール送信失敗                             | `send_email`                                   | 例外が伝播する。保存済みデータは失われない                                                | コンソール                       |
 | 認証の環境変数が未設定                     | `create_app` / `main`                          | `ValueError` または引数エラーで起動拒否                                                   | コンソール                       |
+| 旧 `cheacker_url.json` が読めない | `import_url_file_once` | `UrlFileUnreadableError`。ファイルも DB も変えない。CLI は終了コード 81 で終了し、Web のスキャン開始は `409 url_file_unreadable`（ファイルのパスは応答に含めない）。一覧・追加・削除は警告ログにとどめて使える | コンソール、HTTP 応答 |
 | DB のスキーマの版が古い                    | `ensure_database`（`SQLiteStateStore`）        | `SchemaMigrationRequiredError`。DB は変えず、移行のコマンドを案内して終了コード 78 で終了 | コンソール                       |
 | DB が互換でない・互換の印がない            | `ensure_database` / `migrate_database`         | `SchemaIncompatibleError`。終了コード 79。バックアップを戻すか新しい版を使うよう案内      | コンソール                       |
 | 移行の前に未終了のスキャンジョブがある     | `migrate_database`                             | `MigrationBlockedError`。DB・バックアップは変えず、終了コード 80。確認フラグで再実行      | コンソール                       |
@@ -672,16 +669,17 @@ stateDiagram-v2
 | TR-025 | F-012 | 通知本文のURL・文字列はエスケープされ、`http`/`https` 以外はリンク化されない                                                                                                                                                                                          |
 | TR-026 | F-012 | 画像の `cid` が、HTML本文とメール添付で一致する                                                                                                                                                                                                                       |
 | TR-027 | F-013 | `util_handle_path` は拡張子の有無でファイル・ディレクトリを作り分ける                                                                                                                                                                                                 |
-| TR-028 | F-014 | `SQLiteStateStore` は空時のみ JSON から取込し、Web 更新後は `atomic_write_text` で `cheacker_url.json` へ書き出す                                                                                                                                                     |
+| TR-028 | F-014 | `SQLiteStateStore` は空時のみ JSON から取込し、Web 更新後は旧ファイルを書き出さない                                                                                                                                                     |
 | TR-029 | F-014 | `try_create_running_job` は `BEGIN IMMEDIATE` により同一プロファイルの同時実行を防ぎ、`fail_interrupted_jobs` は起動時に未終了ジョブを `failed` へ回復する                                                                                                            |
 | TR-030 | F-015 | `AuthConfig` は PBKDF2-HMAC-SHA256 パスワード検証と HMAC-SHA256 署名付きステートレストークンの有効期限・改ざん検証を行う                                                                                                                                              |
 | TR-031 | F-016 | `create_app` は認証未設定時に常に起動拒否し、無認証オプション（`--allow-insecure-local`）を受け付けない                                                                                                                                                               |
 | TR-032 | F-016 | 公開ルート以外の `/api/*` は有効な Bearer トークン無しで `401` を返し、ログイン連続失敗時は `429 Retry-After` を返す                                                                                                                                                  |
 | TR-033 | F-016 | プロファイル名検証・ファイル名検証・`is_relative_to` によりパストラバーサルと `sample` 参照・`mail.yaml` 露出を防止する                                                                                                                                               |
-| TR-034 | F-016 | スキャン完了時に `sync_urls_from_json` で DB が更新され、ログ末尾取得・SPA 静的配信（`Cache-Control` / `X-Content-Type-Options: nosniff`）が仕様どおり動作する                                                                                                        |
+| TR-034 | F-016 | スキャンの CLI がスキャン結果を DB へ行ごとに書き、スキャン中に追加された URL は残り、削除された URL は戻らず、ログ末尾取得・SPA 静的配信（`Cache-Control` / `X-Content-Type-Options: nosniff`）が仕様どおり動作する                                                                                                        |
 | TR-035 | F-017 | `@ops-ui/kit` と `@wcm/web-cheacker` は認証ゲート、409 重複エラー表示、設定編集、画像認証取得、`VITE_RELAY_URL` 有無に応じたリレー連携を切り替える                                                                                                                    |
 | TR-036 | F-014 | `SQLiteStateStore` は、スキーマの版を確認してから開く。新しい DB は最新の形で1回だけ作り、古い DB は変えずに止め、互換の印が上回る DB と `schema_meta` のない版付きの DB は断り、互換の印がコードの版以下の新しい DB は開く                                           |
 | TR-037 | F-014 | 移行は、バックアップを取ってから流し、失敗しても DB を移行前のまま残す。ドライランは DB・バックアップ・ファイルを変えない。未終了のジョブがあるときは確認フラグがなければ止まり、互換の印は上がるだけで下がらない。知らない表・列を足した DB でも、主な読み書きが動く |
+| TR-038 | F-003、F-014 | 旧 `cheacker_url.json` はプロファイルごとに一度だけ取り込み、取り込んだあとは読まない。読めないファイルは取り込まず、そのプロファイルのスキャンを断る。スキャンの CLI は、変わった行のスキャン結果の項目だけを URL の行ごとに書き、スキャン中に追加された URL は残り、削除された URL は戻らない |
 
 ---
 
@@ -712,3 +710,4 @@ stateDiagram-v2
 | Rev.0.10 | 2026-12-03 | xzyozi | #116 の監視URL一覧のカード表示（`CardGridView`）を 3.13 に反映。6章の起動拒否の事象名を、無認証起動オプションの削除（Rev.0.9）に合わせて「認証の環境変数が未設定」へ修正                                         |
 | Rev.0.11 | 2026-12-03 | xzyozi | #117（ADR-004/005 の承認）に伴い、未実装の変更予定を 1.4 に追加した（作業 D-1〜D-7 ごとの書き換える節と内容）。2章以降の現行実装の記述は変えていない                                                             |
 | Rev.0.12 | 2026-12-03 | xzyozi | #117 D-1（ADR-005）の実装に伴い、スキーマの版管理と移行（開くときの判定、移行の手順、移行のコマンド）を 3.11 に追加し、3.12 の起動検証、6章のエラー処理、TR-036・TR-037 を追記。1.4 から D-1 を削除              |
+| Rev.0.13 | 2026-12-03 | xzyozi | #117 D-2（#115、ADR-004 2.4）の実装に伴い、`DataManager` を `SQLiteStateStore` 経由の読み書き（変わった行のスキャン結果の項目だけを `id` ごとに書く）へ、3.11 の JSON 同期のメソッドを `import_url_file_once` と `update_scan_results` へ、3.12 のスキャンジョブを DB 直接更新（`WCM_DB_PATH`）へ改め、6章と TR-038 を追記。1.4 から D-2 を削除 |

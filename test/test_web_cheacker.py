@@ -2,13 +2,14 @@ import asyncio
 import importlib.util
 import json
 import logging
-import os
 from pathlib import Path
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import yaml
+
+from storage import SQLiteStateStore
 
 
 def _load_web_checker_module():
@@ -232,76 +233,57 @@ async def test_main_cleans_temp_dir_when_async_playwright_raises(tmp_path, monke
     assert configured_dir.is_dir()
 
 
-def _write_sample_data_file(file_path: Path) -> str:
-    """DataManager テスト用の初期 JSON ファイルを作成し、元のテキストを返す。"""
-    records = [
-        {
-            "url": "https://example.com/page",
-            "run_code": "2026-01-01T00:00:00Z",
-            "result_vl": "old_hash",
-            "updated_datetime": "2026-01-01T00:00:00Z",
-            "full_scan_datetime": "",
-            "css_selector_list": ["main.content"],
-            "web_page_type": "plane",
-            "image_filename": "",
-        }
-    ]
-    raw = json.dumps(records, ensure_ascii=False, indent=4)
-    file_path.write_text(raw, encoding="utf-8")
-    return raw
+def _make_sample_manager(module, tmp_path: Path):
+    """DataManager テスト用に、スキャン済みの URL を1件持つ SQLite ストアを用意する。"""
+    store = SQLiteStateStore(tmp_path / "state.db")
+    created = store.add_url("jav", "https://example.com/page")
+    store.update_scan_results(
+        "jav",
+        [
+            {
+                "id": created["id"],
+                "run_code": "2026-01-01T00:00:00Z",
+                "result_vl": "old_hash",
+                "updated_datetime": "2026-01-01T00:00:00Z",
+                "css_selector_list": ["main.content"],
+                "web_page_type": "plane",
+            }
+        ],
+    )
+    return module.DataManager(store, "jav")
 
 
-def test_data_manager_save_data_atomic_via_tmp_and_os_replace(tmp_path, monkeypatch, web_checker_module):
-    """DataManager.save_data が一時ファイル (.tmp) 経由で os.replace により原子的に保存することを確認する。"""
-    data_file = tmp_path / "cheacker_url.json"
-    _write_sample_data_file(data_file)
-    dm = web_checker_module.DataManager(str(data_file))
+def test_data_manager_save_data_writes_changed_row_to_the_database(tmp_path, web_checker_module):
+    """DataManager.save_data が、変わった行だけを SQLite へ書くことを確認する。"""
+    dm = _make_sample_manager(web_checker_module, tmp_path)
     dm.df.at[0, "result_vl"] = "updated_hash"
-
-    replace_calls: list[tuple[str, str]] = []
-    original_replace = os.replace
-
-    def spy_replace(src: str, dst: str) -> None:
-        assert Path(src).exists()
-        replace_calls.append((src, dst))
-        original_replace(src, dst)
-
-    monkeypatch.setattr(web_checker_module.os, "replace", spy_replace)
 
     dm.save_data()
 
-    expected_tmp = f"{data_file}.tmp"
-    assert replace_calls == [(expected_tmp, str(data_file))]
-    assert not Path(expected_tmp).exists()
-
-    saved = json.loads(data_file.read_text(encoding="utf-8"))
+    saved = dm.store.list_urls("jav")
     assert len(saved) == 1
     assert saved[0]["result_vl"] == "updated_hash"
     assert saved[0]["run_code"] != "2026-01-01T00:00:00Z"
+    assert saved[0]["css_selector_list"] == ["main.content"]
 
 
-def test_data_manager_save_data_preserves_original_file_on_write_failure(tmp_path, monkeypatch, web_checker_module):
-    """書き込み途中で失敗しても os.replace が呼ばれず、元の JSON ファイルが破損しないことを確認する。"""
-    data_file = tmp_path / "cheacker_url.json"
-    original_raw = _write_sample_data_file(data_file)
-    dm = web_checker_module.DataManager(str(data_file))
+def test_data_manager_save_data_preserves_database_on_write_failure(tmp_path, monkeypatch, web_checker_module):
+    """書き込みに失敗しても DB の内容が変わらず、次の保存で再度書けることを確認する。"""
+    dm = _make_sample_manager(web_checker_module, tmp_path)
     dm.df.at[0, "result_vl"] = "unsaved_hash"
+    original = dm.store.update_scan_results
 
-    def failing_to_json(path_or_buf, *args, **kwargs):
-        Path(path_or_buf).write_text('{"broken": ', encoding="utf-8")
-        raise OSError("disk full during temp write")
+    def failing_update(profile, updates):
+        raise OSError("disk full during write")
 
-    replace_mock = MagicMock()
-    monkeypatch.setattr(dm.df, "to_json", failing_to_json)
-    monkeypatch.setattr(web_checker_module.os, "replace", replace_mock)
-
-    with pytest.raises(OSError, match="disk full during temp write"):
+    monkeypatch.setattr(dm.store, "update_scan_results", failing_update)
+    with pytest.raises(OSError, match="disk full during write"):
         dm.save_data()
+    assert dm.store.list_urls("jav")[0]["result_vl"] == "old_hash"
 
-    replace_mock.assert_not_called()
-    assert data_file.read_text(encoding="utf-8") == original_raw
-    intact = json.loads(data_file.read_text(encoding="utf-8"))
-    assert intact[0]["result_vl"] == "old_hash"
+    monkeypatch.setattr(dm.store, "update_scan_results", original)
+    dm.save_data()
+    assert dm.store.list_urls("jav")[0]["result_vl"] == "unsaved_hash"
 
 
 @pytest.mark.asyncio
@@ -309,9 +291,7 @@ async def test_process_url_async_records_error_list_and_clears_data_on_failure(
     tmp_path, monkeypatch, web_checker_module
 ):
     """Full スキャン失敗時と例外発生時に error_list へ記録され、後続処理が落ちないことを確認する。"""
-    data_file = tmp_path / "cheacker_url.json"
-    _write_sample_data_file(data_file)
-    dm = web_checker_module.DataManager(str(data_file))
+    dm = _make_sample_manager(web_checker_module, tmp_path)
     error_list: list = []
     semaphore = asyncio.Semaphore(1)
     mock_browser = AsyncMock()

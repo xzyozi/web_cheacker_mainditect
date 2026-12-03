@@ -6,7 +6,6 @@ WCM-DD-001 §3.2、§3.3、§3.9 の振る舞いを対象とする。ブラウ�
 import asyncio
 from datetime import datetime, timezone
 import hashlib
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,6 +14,7 @@ import requests
 from test_web_cheacker import _load_web_checker_module
 
 from content_extractor.dom_treeSt import DOMTreeSt
+from storage import SQLiteStateStore
 
 
 @pytest.fixture(scope="module")
@@ -171,11 +171,6 @@ def test_error_notification_escapes_html_in_messages(mod):
 # --- DataManager ----------------------------------------------------------
 
 
-def _write_urls(path, rows):
-    path.write_text(json.dumps(rows), encoding="utf-8")
-    return str(path)
-
-
 def _row(url="https://example.com/news", **overrides):
     row = {
         "url": url,
@@ -191,6 +186,16 @@ def _row(url="https://example.com/news", **overrides):
     return row
 
 
+def _make_manager(mod, tmp_path, rows, profile="jav"):
+    """URL の行を SQLite に用意して、DataManager を作る。"""
+    store = SQLiteStateStore(tmp_path / "state.db")
+    for row in rows:
+        created = store.add_url(profile, row["url"])
+        fields = {key: value for key, value in row.items() if key != "url"}
+        store.update_scan_results(profile, [{"id": created["id"], **fields}])
+    return mod.DataManager(store, profile)
+
+
 def _tree(links=("https://example.com/a",), url="https://example.com/news", selectors=("main.x",), web_type="plane"):
     node = DOMTreeSt(links=list(links), css_selector_list=list(selectors), web_type=web_type)
     node.url = url
@@ -201,31 +206,24 @@ def _hash(links):
     return hashlib.sha256(str(list(links)).encode()).hexdigest()
 
 
-def test_data_manager_starts_empty_with_required_columns_when_file_is_missing(mod, tmp_path):
-    """TR-002: ファイルが無くても、必須列を持つ空の状態で開始できる。"""
-    manager = mod.DataManager(str(tmp_path / "missing.json"))
+def test_data_manager_starts_empty_with_required_columns_when_no_url_is_registered(mod, tmp_path):
+    """TR-002: URL が1件もなくても、必須列を持つ空の状態で開始できる。"""
+    manager = mod.DataManager(SQLiteStateStore(tmp_path / "state.db"), "jav")
 
     assert len(manager.df) == 0
-    assert {"url", "result_vl", "css_selector_list", "web_page_type", "image_filename"} <= set(manager.df.columns)
+    assert {"id", "url", "result_vl", "css_selector_list", "web_page_type", "image_filename"} <= set(manager.df.columns)
 
 
-def test_data_manager_starts_empty_when_json_is_invalid(mod, tmp_path):
-    path = tmp_path / "broken.json"
-    path.write_text("{not json", encoding="utf-8")
+def test_data_manager_loads_only_its_own_profile_with_default_values(mod, tmp_path):
+    store = SQLiteStateStore(tmp_path / "state.db")
+    store.add_url("jav", "https://example.com")
+    store.add_url("other", "https://other.example")
 
-    assert len(mod.DataManager(str(path)).df) == 0
-
-
-def test_data_manager_fills_missing_columns_and_null_values(mod, tmp_path):
-    """旧形式のレコードを読み込むとき、不足列を補い、null を空文字にする。"""
-    path = _write_urls(
-        tmp_path / "old.json",
-        [{"url": "https://example.com", "result_vl": None, "web_page_type": None, "full_scan_datetime": None}],
-    )
-
-    manager = mod.DataManager(path)
+    manager = mod.DataManager(store, "jav")
     record = manager.get_record_as_dict(0)
 
+    assert len(manager.df) == 1
+    assert record["url"] == "https://example.com"
     assert record["css_selector_list"] == []
     assert record["image_filename"] == ""
     assert record["result_vl"] == ""
@@ -234,7 +232,7 @@ def test_data_manager_fills_missing_columns_and_null_values(mod, tmp_path):
 
 
 def test_update_scan_result_stores_links_hash_selectors_type_and_new_url(mod, tmp_path):
-    manager = mod.DataManager(_write_urls(tmp_path / "u.json", [_row()]))
+    manager = _make_manager(mod, tmp_path, [_row()])
     tree = _tree(links=["https://example.com/a", "https://example.com/b"], url="https://example.com/news?page=2")
 
     manager.update_scan_result(0, tree)
@@ -249,11 +247,11 @@ def test_update_scan_result_stores_links_hash_selectors_type_and_new_url(mod, tm
 
 def test_clear_scan_data_keeps_hash_but_forces_next_full_scan(mod, tmp_path):
     """TR-005: セレクタ一覧とFull日時だけを消し、ハッシュと更新日時は保持する。"""
-    path = _write_urls(
-        tmp_path / "u.json",
+    manager = _make_manager(
+        mod,
+        tmp_path,
         [_row(result_vl="abc", updated_datetime="t", full_scan_datetime="f", css_selector_list=["x"])],
     )
-    manager = mod.DataManager(path)
 
     manager.clear_scan_data(0)
 
@@ -265,7 +263,7 @@ def test_clear_scan_data_keeps_hash_but_forces_next_full_scan(mod, tmp_path):
 
 
 def test_update_image_filename_stores_basename_only(mod, tmp_path):
-    manager = mod.DataManager(_write_urls(tmp_path / "u.json", [_row("https://a.example"), _row("https://b.example")]))
+    manager = _make_manager(mod, tmp_path, [_row("https://a.example"), _row("https://b.example")])
 
     manager.update_image_filename("https://b.example", str(tmp_path / "images" / "shot.png"))
 
@@ -274,40 +272,97 @@ def test_update_image_filename_stores_basename_only(mod, tmp_path):
 
 def test_chk_diff_returns_only_urls_whose_hash_changed(mod, tmp_path):
     """TR-004: result_vl が変化した行のURLだけを返す。"""
-    path = _write_urls(
-        tmp_path / "u.json",
+    manager = _make_manager(
+        mod,
+        tmp_path,
         [_row("https://same.example", result_vl="h1"), _row("https://changed.example", result_vl="h2")],
     )
-    manager = mod.DataManager(path)
     manager.update_scan_result(1, _tree(url="https://changed.example"))
 
     assert manager.chk_diff() == ["https://changed.example"]
 
 
 def test_chk_diff_treats_first_scan_as_a_difference(mod, tmp_path):
-    manager = mod.DataManager(_write_urls(tmp_path / "u.json", [_row()]))
+    manager = _make_manager(mod, tmp_path, [_row()])
     manager.update_scan_result(0, _tree())
 
     assert manager.chk_diff() == ["https://example.com/news"]
 
 
-def test_save_data_stamps_run_code_on_every_row(mod, tmp_path):
-    path = tmp_path / "u.json"
-    manager = mod.DataManager(_write_urls(path, [_row("https://a.example"), _row("https://b.example")]))
+def test_save_data_writes_only_changed_rows_and_stamps_their_run_code(mod, tmp_path):
+    manager = _make_manager(mod, tmp_path, [_row("https://a.example"), _row("https://b.example")])
+    manager.update_scan_result(1, _tree(url="https://b.example"))
 
     manager.save_data()
 
-    saved = json.loads(path.read_text(encoding="utf-8"))
-    assert len({row["run_code"] for row in saved}) == 1
-    assert saved[0]["run_code"].endswith("Z")
-    assert not (tmp_path / "u.json.tmp").exists()
+    rows = {r["url"]: r for r in manager.store.list_urls("jav")}
+    assert rows["https://b.example"]["result_vl"] == _hash(["https://example.com/a"])
+    assert rows["https://b.example"]["run_code"].endswith("Z")
+    assert rows["https://a.example"]["run_code"] == ""
+
+
+def test_save_data_skips_the_database_when_nothing_changed(mod, tmp_path):
+    manager = _make_manager(mod, tmp_path, [_row()])
+    calls = []
+    original = manager.store.update_scan_results
+    manager.store.update_scan_results = lambda profile, updates: calls.append(updates) or original(profile, updates)
+
+    manager.save_data()
+    manager.update_scan_result(0, _tree())
+    manager.save_data()
+    manager.save_data()
+
+    assert len(calls) == 1 and len(calls[0]) == 1
+
+
+def test_save_data_keeps_urls_added_and_deleted_while_scanning(mod, tmp_path):
+    """#115: スキャン中に追加された URL は残り、削除された URL は戻らない。"""
+    manager = _make_manager(mod, tmp_path, [_row("https://a.example"), _row("https://b.example")])
+    manager.store.add_url("jav", "https://c.example")
+    manager.store.delete_url("jav", "https://b.example")
+    manager.update_scan_result(0, _tree(url="https://a.example"))
+    manager.update_scan_result(1, _tree(url="https://b.example"))
+
+    manager.save_data()
+
+    assert [(r["url"], bool(r["result_vl"])) for r in manager.store.list_urls("jav")] == [
+        ("https://a.example", True),
+        ("https://c.example", False),
+    ]
+
+
+def test_save_data_persists_url_changes_from_redirects(mod, tmp_path):
+    manager = _make_manager(mod, tmp_path, [_row()])
+    manager.update_scan_result(0, _tree(url="https://example.com/news?page=2"))
+
+    manager.save_data()
+
+    assert [r["url"] for r in manager.store.list_urls("jav")] == ["https://example.com/news?page=2"]
+
+
+def test_save_data_failure_leaves_database_unchanged_and_is_retried_next_time(mod, tmp_path):
+    manager = _make_manager(mod, tmp_path, [_row()])
+    manager.update_scan_result(0, _tree())
+    original = manager.store.update_scan_results
+
+    def failing(profile, updates):
+        raise OSError("disk full")
+
+    manager.store.update_scan_results = failing
+    with pytest.raises(OSError, match="disk full"):
+        manager.save_data()
+    assert manager.store.list_urls("jav")[0]["result_vl"] == ""
+
+    manager.store.update_scan_results = original
+    manager.save_data()
+    assert manager.store.list_urls("jav")[0]["result_vl"] == _hash(["https://example.com/a"])
 
 
 # --- process_url_async（スキャン方針決定） -----------------------------------
 
 
 def _scan_env(mod, tmp_path, row):
-    manager = mod.DataManager(_write_urls(tmp_path / "u.json", [row]))
+    manager = _make_manager(mod, tmp_path, [row])
     return manager, [], asyncio.Semaphore(1)
 
 
