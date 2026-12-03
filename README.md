@@ -134,13 +134,28 @@ pip install ".[quality]"
 
 ## ▶️ 実行方法
 
-Webチェッカーを実行するには、メインスクリプトを実行します。ユーザープロファイル名は、コマンドライン引数で指定します。省略した場合は `jav` が使われます。
+`src/` への `PYTHONPATH` 設定や仮想環境・環境ファイルの読み込みを自動で行う起動スクリプトを用意しています（`~/.config/web-cheacker/server.env` やルート直下の `.env` があれば自動で読み込みます）。
+
+* **DB スキーマ移行（初回やアップグレード時）:**
+  ```bash
+  ./scripts/migrate_db.sh --dry-run
+  ./scripts/migrate_db.sh
+  ```
+* **Web API ＋ 管理画面サーバー:**
+  ```bash
+  # WCM_AUTH_PASSWORD_HASH / WCM_AUTH_PASSWORD / WCM_AUTH_TOKEN のいずれかが必須
+  ./scripts/start_web.sh --host 127.0.0.1 --port 8090 --base-path /web-checker
+  ```
+* **スキャン単体実行（ユーザープロファイル名省略時は `jav`）:**
+  ```bash
+  ./scripts/run_scan.sh my_profile
+  ```
+
+直接 Python で起動する場合は、プロジェクトのルートで実行してください（`users/`、`log/`、`data/` はカレントディレクトリ基準で解決されます）。
 
 ```bash
 python src/web-cheackerV3.py my_profile
 ```
-
-プロジェクトのルートで実行してください（`users/`、`log/`、`data/` はカレントディレクトリ基準で解決されます）。
 
 ### 品質評価（任意機能）
 
