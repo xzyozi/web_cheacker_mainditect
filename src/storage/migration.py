@@ -251,23 +251,31 @@ def _rollback_quietly(conn: sqlite3.Connection) -> None:
 
 def inspect_database(conn: sqlite3.Connection) -> DatabaseState:
     """表を作る前に、スキーマの版と互換の印を読む。"""
-    user_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    has_schema_meta = "schema_meta" in tables
-    min_compatible: int | None = None
-    if has_schema_meta:
-        row = conn.execute("SELECT value FROM schema_meta WHERE key = ?", (_META_MIN_COMPATIBLE,)).fetchone()
-        if row is not None:
-            try:
-                min_compatible = int(row[0])
-            except (TypeError, ValueError):
-                min_compatible = None
-    return DatabaseState(
-        user_version=user_version,
-        has_urls="urls" in tables,
-        has_schema_meta=has_schema_meta,
-        min_compatible_version=min_compatible,
-    )
+    own_transaction = not conn.in_transaction
+    if own_transaction:
+        # 複数の問い合わせ（user_version / sqlite_master / schema_meta）で別スナップショットを読まないよう固定する
+        conn.execute("BEGIN")
+    try:
+        user_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        has_schema_meta = "schema_meta" in tables
+        min_compatible: int | None = None
+        if has_schema_meta:
+            row = conn.execute("SELECT value FROM schema_meta WHERE key = ?", (_META_MIN_COMPATIBLE,)).fetchone()
+            if row is not None:
+                try:
+                    min_compatible = int(row[0])
+                except (TypeError, ValueError):
+                    min_compatible = None
+        return DatabaseState(
+            user_version=user_version,
+            has_urls="urls" in tables,
+            has_schema_meta=has_schema_meta,
+            min_compatible_version=min_compatible,
+        )
+    finally:
+        if own_transaction:
+            _rollback_quietly(conn)
 
 
 def decide(state: DatabaseState, db_path: Path) -> OpenDecision:

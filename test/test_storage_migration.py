@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 import threading
+from typing import Any, cast
 
 import pytest
 
@@ -121,6 +122,45 @@ def test_concurrent_open_of_new_database_creates_schema_once(tmp_path):
 
     assert errors == []
     assert _read(db, "PRAGMA user_version") == [(SCHEMA_VERSION,)]
+
+
+def test_ensure_database_survives_concurrent_creation_commit_during_inspect(tmp_path):
+    """初回チェックの user_version 読取と sqlite_master 読取の間に別接続が COMMIT しても誤判定しない。"""
+    db = tmp_path / "state.db"
+    writer = sqlite3.connect(str(db), timeout=5.0, isolation_level=None)
+    reader = sqlite3.connect(str(db), timeout=5.0, isolation_level=None)
+    try:
+        migration.enable_wal(writer)
+        writer.execute("BEGIN IMMEDIATE")
+        migration._create_latest_schema(writer)
+        committed = False
+
+        class _CommitBetweenInspectQueries:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(reader, name)
+
+            def execute(self, sql: str, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+                nonlocal committed
+                if not committed and "sqlite_master" in sql:
+                    # 別接続が user_version と表作成を COMMIT するタイミングを再現する
+                    writer.execute("COMMIT")
+                    committed = True
+                return reader.execute(sql, *args, **kwargs)
+
+        proxy = cast(sqlite3.Connection, _CommitBetweenInspectQueries())
+        migration.ensure_database(proxy, db)
+        assert committed is True
+        assert not reader.in_transaction
+        state = migration.inspect_database(reader)
+        assert state.user_version == SCHEMA_VERSION
+        assert state.has_urls is True
+        assert state.has_schema_meta is True
+        assert not reader.in_transaction
+    finally:
+        if writer.in_transaction:
+            writer.execute("ROLLBACK")
+        writer.close()
+        reader.close()
 
 
 def test_legacy_database_is_not_opened_and_is_left_untouched(tmp_path):
