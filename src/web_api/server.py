@@ -23,6 +23,7 @@ from storage import (
     DuplicateUrlError,
     InvalidUrlError,
     ScanAlreadyRunningError,
+    SchemaError,
     SQLiteStateStore,
     atomic_write_text,
 )
@@ -901,11 +902,16 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
 
-    app = create_app(
-        base_dir=args.base_dir,
-        relay_upstream_url=args.relay_upstream_url,
-        base_path=args.base_path,
-    )
+    try:
+        app = create_app(
+            base_dir=args.base_dir,
+            relay_upstream_url=args.relay_upstream_url,
+            base_path=args.base_path,
+        )
+    except SchemaError as exc:
+        # DB のスキーマの版が古い・互換でない場合は、移行のコマンドを案内して止まる（ADR-005）
+        print(f"エラー: {exc}", file=sys.stderr)
+        raise SystemExit(exc.exit_code) from exc
     web.run_app(app, host=args.host, port=args.port)
 
 
