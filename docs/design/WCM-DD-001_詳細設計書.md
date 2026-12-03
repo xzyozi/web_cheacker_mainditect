@@ -5,9 +5,9 @@ document_number: "WCM-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "draft"
-version: "0.9"
+version: "0.10"
 created_at: "2026-11-24"
-updated_at: "2026-12-02"
+updated_at: "2026-12-03"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Web更新チェッカーの各モジュールの制御フロー、関数契約、DTO、状態遷移、エラー処理、機能テスト要件を、現行実装から逆起こしして定義するため"
@@ -41,25 +41,25 @@ WCM-BD-001 で定義した構成要素（C-001〜C-012）の内部制御を定�
 
 ### 1.3 対象機能一覧
 
-| 機能ID | 機能名                                     | 実装                                                         | 公開範囲         | 節   |
-| :----- | :----------------------------------------- | :----------------------------------------------------------- | :--------------- | :--- |
-| F-001  | 実行制御（バッチ全体）                     | `src/web-cheackerV3.py` `main`                               | 内部             | 3.1  |
-| F-002  | ユーザー設定の読込                         | `User`                                                       | 内部             | 3.2  |
-| F-003  | URL状態の管理と保存                        | `DataManager`                                                | 内部             | 3.2  |
-| F-004  | スキャン方針決定（URL単位）                | `process_url_async`                                          | 内部             | 3.3  |
-| F-005  | Fullスキャン                               | `extract_main_content`                                       | 内部             | 3.4  |
-| F-006  | Quickスキャン                              | `quick_extract_content`                                      | 内部             | 3.5  |
-| F-007  | メインコンテンツのスコアリング             | `MainContentScorer`、`rescore_main_content_with_children`    | 内部             | 3.6  |
-| F-008  | ページ種別判定と最新ページ追従             | `WebTypeCHK`、`PageMonitor`                                  | 内部             | 3.7  |
-| F-009  | ページ準備・robots.txt・スクリーンショット | `playwright_helpers.py`                                      | 内部             | 3.7  |
-| F-010  | 検索結果ページの品質評価                   | `search_quality.evaluate`、`RelevanceScorer`                 | 内部（単体実行） | 3.8  |
-| F-011  | 検索妥当性検証                             | `search_quality/search_and_validate.py`                      | 内部（単体実行） | 3.8  |
-| F-012  | 通知（更新・エラー）                       | `NotificationManager`、`send_email`、`generate_html`         | 内部             | 3.9  |
-| F-013  | 横断基盤（ログ・パス作成・JSON保存）       | `utils.setup_logger`、`utils.util_str`、`utils.file_handler` | 内部             | 3.10 |
-| F-014  | SQLite状態・ジョブ永続化とJSON同期         | `src/storage/sqlite_store.py` (`SQLiteStateStore`, `atomic_write_text`) | 内部  | 3.11 |
-| F-015  | Web API認証・署名トークン管理              | `src/web_api/auth.py` (`AuthConfig`, `hash_password`)        | 内部             | 3.11 |
-| F-016  | Web APIサーバー・ジョブ実行・SPA配信       | `src/web_api/server.py` (`create_app`, `_auth_middleware`, `_LoginRateLimiter`) | 閉域管理UI向け | 3.12 |
-| F-017  | Web管理フロントエンド・状態同期            | `web/packages/ops-ui-kit`、`web/apps/web-cheacker`           | 閉域管理UI       | 3.13 |
+| 機能ID | 機能名                                     | 実装                                                                            | 公開範囲         | 節   |
+| :----- | :----------------------------------------- | :------------------------------------------------------------------------------ | :--------------- | :--- |
+| F-001  | 実行制御（バッチ全体）                     | `src/web-cheackerV3.py` `main`                                                  | 内部             | 3.1  |
+| F-002  | ユーザー設定の読込                         | `User`                                                                          | 内部             | 3.2  |
+| F-003  | URL状態の管理と保存                        | `DataManager`                                                                   | 内部             | 3.2  |
+| F-004  | スキャン方針決定（URL単位）                | `process_url_async`                                                             | 内部             | 3.3  |
+| F-005  | Fullスキャン                               | `extract_main_content`                                                          | 内部             | 3.4  |
+| F-006  | Quickスキャン                              | `quick_extract_content`                                                         | 内部             | 3.5  |
+| F-007  | メインコンテンツのスコアリング             | `MainContentScorer`、`rescore_main_content_with_children`                       | 内部             | 3.6  |
+| F-008  | ページ種別判定と最新ページ追従             | `WebTypeCHK`、`PageMonitor`                                                     | 内部             | 3.7  |
+| F-009  | ページ準備・robots.txt・スクリーンショット | `playwright_helpers.py`                                                         | 内部             | 3.7  |
+| F-010  | 検索結果ページの品質評価                   | `search_quality.evaluate`、`RelevanceScorer`                                    | 内部（単体実行） | 3.8  |
+| F-011  | 検索妥当性検証                             | `search_quality/search_and_validate.py`                                         | 内部（単体実行） | 3.8  |
+| F-012  | 通知（更新・エラー）                       | `NotificationManager`、`send_email`、`generate_html`                            | 内部             | 3.9  |
+| F-013  | 横断基盤（ログ・パス作成・JSON保存）       | `utils.setup_logger`、`utils.util_str`、`utils.file_handler`                    | 内部             | 3.10 |
+| F-014  | SQLite状態・ジョブ永続化とJSON同期         | `src/storage/sqlite_store.py` (`SQLiteStateStore`, `atomic_write_text`)         | 内部             | 3.11 |
+| F-015  | Web API認証・署名トークン管理              | `src/web_api/auth.py` (`AuthConfig`, `hash_password`)                           | 内部             | 3.11 |
+| F-016  | Web APIサーバー・ジョブ実行・SPA配信       | `src/web_api/server.py` (`create_app`, `_auth_middleware`, `_LoginRateLimiter`) | 閉域管理UI向け   | 3.12 |
+| F-017  | Web管理フロントエンド・状態同期            | `web/packages/ops-ui-kit`、`web/apps/web-cheacker`                              | 閉域管理UI       | 3.13 |
 
 ---
 
@@ -129,17 +129,17 @@ sequenceDiagram
     M->>M: 一時フォルダ削除（finally）
 ```
 
-| 手順 | 内容                                                                                                                             | 失敗時                                       |
-| :--- | :------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------- |
+| 手順 | 内容                                                                                                                                                  | 失敗時                                                    |
+| :--- | :---------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------- |
 | 1    | `User` を生成する。`users/` 配下のディレクトリと必要ファイルを自動作成し、設定を読み込む。`notification.type=email` の場合のみ `mail.yaml` を読み込む | メール通知有効時に `mail.yaml` が無い場合は例外で終了する |
-| 2    | `tempfile.mkdtemp(prefix="wcm_temp_")` で実行ごとに隔離された一時ディレクトリを生成する（設定値 `screenshot.temporary_dir` は参照・削除しない） | -                                            |
-| 3    | `DataManager` を生成し、各行の URL が空でないものにタスクを作る                                                                  | -                                            |
-| 4    | `scan.worker_threads`（既定2）個のセマフォで同時実行数を制限し、`asyncio.gather` で全完了を待つ                                  | 個別失敗は 3.3 で隔離済み                    |
-| 5    | `save_data` で保存し、`chk_diff` で差分URLを得る                                                                                 | -                                            |
-| 6    | 差分があり `screenshot.enabled` が真なら、メール用（`email_width`、既定500）と永続用（`permanent_width`、既定1920）の2回撮影する | 個別URLの失敗は `None` で返り、処理は続く    |
-| 7    | ブラウザを閉じ、永続画像のファイル名を `image_filename` に反映して再保存する                                                     | -                                            |
-| 8    | 更新通知、エラーログ出力、エラー通知を行う                                                                                       | 通知送信の例外は伝播する（データは保存済み） |
-| 9    | `finally` で一時フォルダを再度削除する                                                                                           | -                                            |
+| 2    | `tempfile.mkdtemp(prefix="wcm_temp_")` で実行ごとに隔離された一時ディレクトリを生成する（設定値 `screenshot.temporary_dir` は参照・削除しない）       | -                                                         |
+| 3    | `DataManager` を生成し、各行の URL が空でないものにタスクを作る                                                                                       | -                                                         |
+| 4    | `scan.worker_threads`（既定2）個のセマフォで同時実行数を制限し、`asyncio.gather` で全完了を待つ                                                       | 個別失敗は 3.3 で隔離済み                                 |
+| 5    | `save_data` で保存し、`chk_diff` で差分URLを得る                                                                                                      | -                                                         |
+| 6    | 差分があり `screenshot.enabled` が真なら、メール用（`email_width`、既定500）と永続用（`permanent_width`、既定1920）の2回撮影する                      | 個別URLの失敗は `None` で返り、処理は続く                 |
+| 7    | ブラウザを閉じ、永続画像のファイル名を `image_filename` に反映して再保存する                                                                          | -                                                         |
+| 8    | 更新通知、エラーログ出力、エラー通知を行う                                                                                                            | 通知送信の例外は伝播する（データは保存済み）              |
+| 9    | `finally` で一時フォルダを再度削除する                                                                                                                | -                                                         |
 
 注: 撮影の有効可否は `notification.type` を確認しない。永続画像の保存先は設定値ではなく `users/<名前>/data/images` 固定である。
 
@@ -161,7 +161,7 @@ sequenceDiagram
 | 生成                         | JSONを読み込む。ファイルが無い・不正な場合は、必須列を持つ空の表で開始する。`css_selector_list` と `image_filename` の列が不足していれば補う。欠損値は、`web_page_type`、`result_vl`、`full_scan_datetime`、`image_filename` について空文字へ置換し、`css_selector_list` がリストでなければ空リストにする。読込直後の複製を `before_df` に保持する |
 | `get_record_as_dict`         | 行を辞書で返す                                                                                                                                                                                                                                                                                                                                     |
 | `update_scan_result`         | `result_vl`（`links` のSHA-256）、`updated_datetime`、`css_selector_list`、`web_page_type` を更新し、URLが変わっていれば URL も更新する                                                                                                                                                                                                            |
-| `update_scan_metadata`       | ハッシュ未変化時に、`css_selector_list`、`web_page_type`、および変更された場合の URL のみを更新する（`result_vl` と `updated_datetime` は保持する）                                                                                                                                                                                                 |
+| `update_scan_metadata`       | ハッシュ未変化時に、`css_selector_list`、`web_page_type`、および変更された場合の URL のみを更新する（`result_vl` と `updated_datetime` は保持する）                                                                                                                                                                                                |
 | `update_full_scan_timestamp` | `full_scan_datetime` のみ現在時刻にする                                                                                                                                                                                                                                                                                                            |
 | `clear_scan_data`            | `css_selector_list` を空にし、`full_scan_datetime` を空にする（次回Fullスキャンを促す）。`result_vl` と `updated_datetime` は変更しない                                                                                                                                                                                                            |
 | `update_image_filename`      | URLが一致する行の `image_filename` に、パスを除いたファイル名を設定する                                                                                                                                                                                                                                                                            |
@@ -219,20 +219,20 @@ flowchart TD
 
 **契約**: `extract_main_content(url, browser, count=0, arg_webtype=None)` は `DOMTreeSt` または `None` を返す。
 
-| 手順 | 内容                                                                                                                                                                                                                                                                                            |
-| :--- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | `robots.txt` が拒否していれば `None`                                                                                                                                                                                                                                                            |
-| 2    | `setup_page` でページを準備する。失敗したら `None`                                                                                                                                                                                                                                              |
-| 3    | `adjust_page_view`: ページ全体のサイズを測り、ビューポートをそのサイズへ拡大し、最下部へスクロールして2秒待つ                                                                                                                                                                                   |
-| 4    | `make_tree`（`wait_for_load=False`）で1回のJS評価により `body` 以下のDOMツリーを作る。空なら `None` |
-| 5    | `WebTypeCHK` でページ種別を判定する。次ページURLがあり再帰回数が3未満なら、ページを閉じて新URLで再帰呼び出しする                                                                                                                                                                                |
-| 6    | `MainContentScorer.find_candidates` で候補を得る。無ければ `None`                                                                                                                                                                                                                               |
-| 7    | 再評価ループ（最大5回）: 最有力候補の子孫を再スコアリングし、先頭が自身であるか自身のスコア以下になるまで、先頭の子孫へ移る                                                                                                                                                                     |
-| 8    | `ensure_unique_selector` で、最終候補のセレクタがページ内で複数ヒットする場合に、位置が一致する要素の `nth-of-type` 付き絶対パスへ置換する                                                                                                                                                      |
+| 手順 | 内容                                                                                                                                                                                                                                                      |
+| :--- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | `robots.txt` が拒否していれば `None`                                                                                                                                                                                                                      |
+| 2    | `setup_page` でページを準備する。失敗したら `None`                                                                                                                                                                                                        |
+| 3    | `adjust_page_view`: ページ全体のサイズを測り、ビューポートをそのサイズへ拡大し、最下部へスクロールして2秒待つ                                                                                                                                             |
+| 4    | `make_tree`（`wait_for_load=False`）で1回のJS評価により `body` 以下のDOMツリーを作る。空なら `None`                                                                                                                                                       |
+| 5    | `WebTypeCHK` でページ種別を判定する。次ページURLがあり再帰回数が3未満なら、ページを閉じて新URLで再帰呼び出しする                                                                                                                                          |
+| 6    | `MainContentScorer.find_candidates` で候補を得る。無ければ `None`                                                                                                                                                                                         |
+| 7    | 再評価ループ（最大5回）: 最有力候補の子孫を再スコアリングし、先頭が自身であるか自身のスコア以下になるまで、先頭の子孫へ移る                                                                                                                               |
+| 8    | `ensure_unique_selector` で、最終候補のセレクタがページ内で複数ヒットする場合に、位置が一致する要素の `nth-of-type` 付き絶対パスへ置換する                                                                                                                |
 | 9    | セレクタ候補一覧を作る: 最終候補の子孫のうち再評価順位2〜4位のセレクタ（空を除く）に、最終候補自身のセレクタを先頭へ加える。再評価ループが上限（5回）で終わった場合も、最終候補自身の子孫を再評価したうえで候補を作るため、最終候補の兄弟や親は含まれない |
-| 10   | `url` を設定し、`web_type` を決める。`arg_webtype` がある場合は、優先度が高い方（4章）を採用する。`is_empty_result` は偽                                                                                                                                                                        |
-| 11   | `DOMTreeSt.to_dict()` を `data/<ドメイン>.json` に保存する                                                                                                                                                                                                                                      |
-| 12   | `finally` でページとコンテキストを解放する（再帰呼び出し前に解放した場合は二重に閉じない）                                                                                                                                                                                                      |
+| 10   | `url` を設定し、`web_type` を決める。`arg_webtype` がある場合は、優先度が高い方（4章）を採用する。`is_empty_result` は偽                                                                                                                                  |
+| 11   | `DOMTreeSt.to_dict()` を `data/<ドメイン>.json` に保存する                                                                                                                                                                                                |
+| 12   | `finally` でページとコンテキストを解放する（再帰呼び出し前に解放した場合は二重に閉じない）                                                                                                                                                                |
 
 最新ページへ追従した場合、結果の `url` は追従先のURLになる。`update_scan_result` は、この `url` が行のURLと異なるとき、行のURLを追従先へ置換する（監視対象URLが最新ページへ移っていく）。
 
@@ -242,16 +242,16 @@ flowchart TD
 
 **契約**: `quick_extract_content(url, browser, css_selector_list, webtype_str)` は `DOMTreeSt` または `None` を返す。
 
-| 順   | 判定・処理                                                                                                        |
-| :--- | :---------------------------------------------------------------------------------------------------------------- |
-| 1    | 種別が `page_changer` または `not_quickscan` なら、Fullスキャンを実行してその結果を返す                           |
-| 2    | セレクタ一覧が空なら、Fullスキャンを実行してその結果を返す                                                        |
-| 3    | `robots.txt` が拒否していれば `None`                                                                              |
-| 4    | 新しいコンテキストでページを開く（`domcontentloaded`、10秒）                                                      |
+| 順   | 判定・処理                                                                                                                                                               |
+| :--- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | 種別が `page_changer` または `not_quickscan` なら、Fullスキャンを実行してその結果を返す                                                                                  |
+| 2    | セレクタ一覧が空なら、Fullスキャンを実行してその結果を返す                                                                                                               |
+| 3    | `robots.txt` が拒否していれば `None`                                                                                                                                     |
+| 4    | 新しいコンテキストでページを開く（`domcontentloaded`、10秒）                                                                                                             |
 | 5    | 各セレクタを順に試す。クラス名中のコロンはエスケープする。要素出現を5秒待ち、`make_tree`（`wait_for_load=False`, `include_children=False`）でその要素1ノード分を取得する |
-| 6    | 最初に成功したセレクタを一覧の先頭へ移し、`css_selector` と `css_selector_list` に設定する                        |
-| 7    | すべて失敗したら `None`                                                                                           |
-| 8    | 成功時は `url` と `web_type` を設定して返す                                                                       |
+| 6    | 最初に成功したセレクタを一覧の先頭へ移し、`css_selector` と `css_selector_list` に設定する                                                                               |
+| 7    | すべて失敗したら `None`                                                                                                                                                  |
+| 8    | 成功時は `url` と `web_type` を設定して返す                                                                                                                              |
 
 注: Quickの成功結果では `is_empty_result` は偽のまま（品質評価を行わない）。コンテキストは `finally` で閉じる。
 
@@ -289,7 +289,7 @@ flowchart TD
 | 種別               | `plane`（優先度1）、`page_changer`（優先度2）、`not_quickscan`（優先度3）。優先度の高い方を採用する                                                                                                                 |
 | 判定               | 監視URLに `page` + 区切り（`-`・`=`・`/` のいずれか、省略可）+ 数字を含み、`page` の直前が英数字でなければ（例: `homepage2` は対象外）`page_changer`、それ以外は `plane`。`not_quickscan` は自動判定されない        |
 | 最新ページ追従     | 同一ドメインのリンクのうち、`page` + 区切り（`-`・`=`・`/` のいずれか、省略可。`page` の直前が英数字でないもの）+ 数字の最大番号を持つものを探す。現在のURLの番号より大きい場合のみ、絶対URLに解決して次のURLとする |
-| 不明な文字列の扱い | `WebType.from_string` は未知の値、非文字列を `plane` として扱う。`PageMonitor.should_check_update` と `get_watch_url` は単体テスト・互換維持のため保持しており、現行の本流からは呼ばれない |
+| 不明な文字列の扱い | `WebType.from_string` は未知の値、非文字列を `plane` として扱う。`PageMonitor.should_check_update` と `get_watch_url` は単体テスト・互換維持のため保持しており、現行の本流からは呼ばれない                          |
 
 #### ページ準備（`setup_page`、`close_page`）
 
@@ -331,10 +331,10 @@ flowchart TD
 
 ### 3.9 通知（F-012）
 
-| 通知種別   | 送信条件                                                                                       | 内容                                                                                                                                                                                                                        |
-| :--------- | :--------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 通知種別   | 送信条件                                                                                       | 内容                                                                                                                                                                                 |
+| :--------- | :--------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 更新通知   | 差分URLが1件以上で、`notification.type` が `email`                                             | HTML本文（URL、安全なURLのみリンク、画像は `cid` 参照）。画像は撮影成功分だけ添付し、失敗分および `screenshot.enabled` が偽で画像一覧が空のときも各URLに「取得失敗」と表示される仕様 |
-| エラー通知 | エラー一覧が1件以上で、`notification.type` が `email` かつ `notification.notify_on_error` が真 | エラー一覧を箇条書きにしたHTML。各要素はエスケープする                                                                                                                                                                      |
+| エラー通知 | エラー一覧が1件以上で、`notification.type` が `email` かつ `notification.notify_on_error` が真 | エラー一覧を箇条書きにしたHTML。各要素はエスケープする                                                                                                                               |
 
 - `send_email`: Gmail の `smtp.gmail.com:587` に接続し、STARTTLS後にログインして1通送る。件名は空文字、受信者は `mail.yaml` の `gmail.receiver_mail`。画像の `Content-ID` は、画像一覧の添字による `image_<添字>`。タイムアウトと再試行は設定していない。`finally` により例外発生時も SMTP 接続を確実に閉じる。
 - HTML本文の `cid` は、画像一覧のうち `None` でないものの添字から `image_<添字>` として生成する。メール側の `Content-ID` と同じ規則で対応する。
@@ -349,7 +349,7 @@ flowchart TD
 | `ensure_file`、`ensure_dir`    | 無ければ空ファイル・ディレクトリを作成する。失敗時は `None`。`util_handle_path` から呼ばれる                                                                                                            |
 | `get_domain`                   | URLのネットロケーション部を返す                                                                                                                                                                         |
 | `utils.file_handler.save_json` | `<directory>/<ドメイン（ファイル名に使えない文字は _ に置換）>.json` に整形JSON（UTF-8、日本語はそのまま）で保存する。既定ディレクトリは `data`                                                         |
-| `create_shortcut`              | 仮想環境の有無を確認して `src/web-cheackerV3.py` を起動するバッチ `cheack.bat` を生成する（リポジトリ内の `cheack.bat` も同内容） |
+| `create_shortcut`              | 仮想環境の有無を確認して `src/web-cheackerV3.py` を起動するバッチ `cheack.bat` を生成する（リポジトリ内の `cheack.bat` も同内容）                                                                       |
 
 ### 3.11 SQLite永続化ストアとWeb認証基盤（F-014、F-015）
 
@@ -362,18 +362,18 @@ flowchart TD
 - **`SQLiteStateStore(db_path)`**:
   - 接続時は `timeout=5.0`、`isolation_level=None`、`PRAGMA foreign_keys=ON`、`PRAGMA busy_timeout=5000` を設定し、初期化時に `PRAGMA journal_mode=WAL` とスキーマ作成（`SCHEMA_SQL`）を実行する。スキーマ詳細は WCM-DS-001 §11 を正本とする。
 
-| メソッド / 操作 | 契約・制御内容 | 例外・境界挙動 |
-| :--- | :--- | :--- |
-| `import_urls_from_json_if_empty(profile, json_path)` | `BEGIN IMMEDIATE` 内で `urls` の対象プロファイル件数が 0 のときのみ `cheacker_url.json` を読込、`INSERT OR IGNORE` で取り込む | JSON 不在・読込失敗・空時は 0 件。不正 URL 行は警告ログを出してスキップ |
-| `sync_urls_from_json(profile, json_path)` | `BEGIN IMMEDIATE` 内で対象プロファイルの `urls` を削除し、CLI スキャン後の `cheacker_url.json` 全行を再挿入する | JSON 読込不可（`None`）時は既存 DB 行を変更せず `list_urls` を返す |
-| `export_urls_to_json(profile, json_path)` | `list_urls(profile)` の結果を `cheacker_url.json` 互換の 8 キー JSON 配列（インデント 4、UTF-8）へ整形し `atomic_write_text` で書き出す | - |
-| `list_urls(profile)` | 対象プロファイルの監視 URL を `id ASC` で正規化済み辞書リストとして返す | `css_selector_list` は JSON 文字列から `list[str]` へ復号 |
-| `add_url(profile, url)` | `validate_http_url` 検証後に `urls` へ挿入し、作成レコードを返す | 重複（`UNIQUE(profile, url)` 違反）時は `DuplicateUrlError` |
-| `delete_url(profile, url)` | 対象プロファイル・URL の行を削除し、削除有無（真偽）を返す | - |
-| `try_create_running_job(profile, trigger_source="web")` | `BEGIN IMMEDIATE` 内で `status IN ('queued', 'running')` の存在を確認し、無ければ UUID v4 を採番して `status='running'` の行を挿入する | 既に実行中ジョブがあれば `ScanAlreadyRunningError(job_id)` を送出 |
-| `fail_interrupted_jobs(reason=...)` | 起動時リカバリとして `status IN ('queued', 'running')` の全ジョブを `status='failed'`、`finished_at=現在時刻`、`error_message=reason` へ更新し更新件数を返す | - |
-| `finish_job(job_id, status, exit_code=None, error_message="", summary=None)` | `status`（`succeeded` / `failed` のみ許可）と終了時刻・終了コード・エラー・`summary_json` を確定する | 不正な `status` は `ValueError` |
-| `get_job(job_id)` / `list_jobs(profile=None, limit=20)` | 単一ジョブ取得、または `started_at DESC` での履歴一覧取得（`limit` は `1..100` にクランプ） | `get_job` は未存在時 `None` |
+| メソッド / 操作                                                                                                                                                                                       | 契約・制御内容                                                                                                                                                                                                                                                                       | 例外・境界挙動                                                                         |
+| :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
+| `import_urls_from_json_if_empty(profile, json_path)`                                                                                                                                                  | `BEGIN IMMEDIATE` 内で `urls` の対象プロファイル件数が 0 のときのみ `cheacker_url.json` を読込、`INSERT OR IGNORE` で取り込む                                                                                                                                                        | JSON 不在・読込失敗・空時は 0 件。不正 URL 行は警告ログを出してスキップ                |
+| `sync_urls_from_json(profile, json_path)`                                                                                                                                                             | `BEGIN IMMEDIATE` 内で対象プロファイルの `urls` を削除し、CLI スキャン後の `cheacker_url.json` 全行を再挿入する                                                                                                                                                                      | JSON 読込不可（`None`）時は既存 DB 行を変更せず `list_urls` を返す                     |
+| `export_urls_to_json(profile, json_path)`                                                                                                                                                             | `list_urls(profile)` の結果を `cheacker_url.json` 互換の 8 キー JSON 配列（インデント 4、UTF-8）へ整形し `atomic_write_text` で書き出す                                                                                                                                              | -                                                                                      |
+| `list_urls(profile)`                                                                                                                                                                                  | 対象プロファイルの監視 URL を `id ASC` で正規化済み辞書リストとして返す                                                                                                                                                                                                              | `css_selector_list` は JSON 文字列から `list[str]` へ復号                              |
+| `add_url(profile, url)`                                                                                                                                                                               | `validate_http_url` 検証後に `urls` へ挿入し、作成レコードを返す                                                                                                                                                                                                                     | 重複（`UNIQUE(profile, url)` 違反）時は `DuplicateUrlError`                            |
+| `delete_url(profile, url)`                                                                                                                                                                            | 対象プロファイル・URL の行を削除し、削除有無（真偽）を返す                                                                                                                                                                                                                           | -                                                                                      |
+| `try_create_running_job(profile, trigger_source="web")`                                                                                                                                               | `BEGIN IMMEDIATE` 内で `status IN ('queued', 'running')` の存在を確認し、無ければ UUID v4 を採番して `status='running'` の行を挿入する                                                                                                                                               | 既に実行中ジョブがあれば `ScanAlreadyRunningError(job_id)` を送出                      |
+| `fail_interrupted_jobs(reason=...)`                                                                                                                                                                   | 起動時リカバリとして `status IN ('queued', 'running')` の全ジョブを `status='failed'`、`finished_at=現在時刻`、`error_message=reason` へ更新し更新件数を返す                                                                                                                         | -                                                                                      |
+| `finish_job(job_id, status, exit_code=None, error_message="", summary=None)`                                                                                                                          | `status`（`succeeded` / `failed` のみ許可）と終了時刻・終了コード・エラー・`summary_json` を確定する                                                                                                                                                                                 | 不正な `status` は `ValueError`                                                        |
+| `get_job(job_id)` / `list_jobs(profile=None, limit=20)`                                                                                                                                               | 単一ジョブ取得、または `started_at DESC` での履歴一覧取得（`limit` は `1..100` にクランプ）                                                                                                                                                                                          | `get_job` は未存在時 `None`                                                            |
 | `relay_*` 群（`relay_create_room` / `relay_get_room` / `relay_get_control_response` / `relay_commit_control` / `relay_append_events` / `relay_list_expired_lease_rooms` / `relay_next_lease_expiry`） | `@csu/relay` の `RelayStorePort` 契約に対応し、`BEGIN IMMEDIATE` 内でルーム状態 CAS（`expectedControlSeq`・`expectedHolderId`・`expectedLeaseExpiresAt`）、冪等応答キャッシュ保持/期限削除、`(target_id, event_id)` 重複排除付きイベント追記、期限切れリース一覧・次回期限取得を実行 | 非文字列・空文字・NUL 文字を含む `roomId` / `tenantId` / `requestId` 等は `ValueError` |
 
 #### Web認証・署名付き Bearer トークン管理（`src/web_api/auth.py`）
@@ -448,35 +448,35 @@ sequenceDiagram
 
 #### REST API エンドポイント契約一覧（閉域管理UI向け）
 
-| メソッド・パス | 認証 | 主なリクエスト / クエリ | 正常応答 | 主なエラー応答 | 処理概要 |
-| :--- | :---: | :--- | :--- | :--- | :--- |
-| `GET /api/health` | 不要 | なし | `200 {status, auth_configured, relay_enabled}` | - | ヘルスチェック、認証構成有無、リレープロキシ有効有無の返却 |
-| `POST /api/auth/login` | 不要 | JSON `{password}` | `200 {token, token_type, expires_at}` | `400`, `401`, `429` | パスワード検証・署名トークン発行（レート制限付） |
-| `GET /api/auth/me` | 必須 | Bearer トークン | `200 {subject}` | `401` | 現在の認証主体確認 |
-| `GET /api/profiles` | 必須 | なし | `200 {profiles}` | `401` | `users/` 配下の有効プロファイル名一覧取得 |
-| `GET /api/profiles/{profile}/urls` | 必須 | パス `profile` | `200 {profile, urls}` | `401`, `404` | 空時 JSON 取込後に DB から URL 一覧返却 |
-| `POST /api/profiles/{profile}/urls` | 必須 | JSON `{url}` | `201 {profile, item}` | `400`, `401`, `404`, `409` | URL 検証・DB 追加・`cheacker_url.json` 原子書出 |
-| `DELETE /api/profiles/{profile}/urls` | 必須 | クエリ `url` | `200 {deleted, url}` | `400`, `401`, `404` | DB 削除・`cheacker_url.json` 原子書出 |
-| `GET /api/profiles/{profile}/config` | 必須 | パス `profile` | `200 {profile, source, config}` | `401`, `404`, `500` | `users/<profile>/config.yaml` → `users/config.yaml` → 空の優先順で取得 |
-| `PUT /api/profiles/{profile}/config` | 必須 | JSON `{config}`（または直下オブジェクト） | `200 {profile, source, config}` | `400`, `401`, `404` | `scan`/`notification`/`screenshot` のみ許可し `atomic_write_text` 保存 |
-| `GET /api/profiles/{profile}/images/{filename}` | 必須 | パス `profile`, `filename` | `200`（画像バイナリ） | `400`, `401`, `404` | `users/<profile>/data/images/<filename>` 配信 |
-| `GET /api/profiles/{profile}/scans` | 必須 | パス `profile` | `200 {profile, jobs}` | `401`, `404` | プロファイル別スキャンジョブ履歴一覧（最大20件、降順） |
-| `POST /api/profiles/{profile}/scans` | 必須 | パス `profile` | `202 {job}` | `401`, `404`, `409`, `500` | 二重起動排他・JSON 書出・非同期スキャン起動 |
-| `GET /api/scans/{job_id}` | 必須 | パス `job_id` | `200 {job}` | `401`, `404` | 単一スキャンジョブ状態取得 |
-| `GET /api/logs` | 必須 | なし | `200 {logs}` | `401` | `log/*.log` メタ情報一覧（最新 50 件） |
-| `GET /api/logs/{filename}` | 必須 | パス `filename`, クエリ `tail`（既定 200） | `200 {name, lines, total_lines}` | `400`, `401`, `404` | ログ末尾行（1〜2000 行）と総行数を返却 |
-| `POST /api/relay-store/*`（7ルート: `rooms/create`, `rooms/get`, `control-responses/get`, `control/commit`, `events/append`, `leases/expired`, `leases/next-expiry`） | 必須 | JSON ペイロード（`room`・CAS入力等） | `200` JSON（各ストア操作結果） | `400`, `401` | `@wcm/relay-server` の `HttpRelayStore` 向け SQLite 永続化ブリッジ |
-| `* /relay`・`/relay/{tail:.*}`（`relay_upstream_url` 指定時のみ有効） | 必須（SSE の `GET .../notifications` は `?token=` も可） | `@csu/transport-http` 準拠リクエスト | 上流応答（SSE は非バッファリング逐次ストリーミング） | `401`, `404`, `502` | Node `@wcm/relay-server` への同一オリジンリバースプロキシ |
+| メソッド・パス                                                                                                                                                        |                           認証                           | 主なリクエスト / クエリ                    | 正常応答                                             | 主なエラー応答             | 処理概要                                                               |
+| :-------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------: | :----------------------------------------- | :--------------------------------------------------- | :------------------------- | :--------------------------------------------------------------------- |
+| `GET /api/health`                                                                                                                                                     |                           不要                           | なし                                       | `200 {status, auth_configured, relay_enabled}`       | -                          | ヘルスチェック、認証構成有無、リレープロキシ有効有無の返却             |
+| `POST /api/auth/login`                                                                                                                                                |                           不要                           | JSON `{password}`                          | `200 {token, token_type, expires_at}`                | `400`, `401`, `429`        | パスワード検証・署名トークン発行（レート制限付）                       |
+| `GET /api/auth/me`                                                                                                                                                    |                           必須                           | Bearer トークン                            | `200 {subject}`                                      | `401`                      | 現在の認証主体確認                                                     |
+| `GET /api/profiles`                                                                                                                                                   |                           必須                           | なし                                       | `200 {profiles}`                                     | `401`                      | `users/` 配下の有効プロファイル名一覧取得                              |
+| `GET /api/profiles/{profile}/urls`                                                                                                                                    |                           必須                           | パス `profile`                             | `200 {profile, urls}`                                | `401`, `404`               | 空時 JSON 取込後に DB から URL 一覧返却                                |
+| `POST /api/profiles/{profile}/urls`                                                                                                                                   |                           必須                           | JSON `{url}`                               | `201 {profile, item}`                                | `400`, `401`, `404`, `409` | URL 検証・DB 追加・`cheacker_url.json` 原子書出                        |
+| `DELETE /api/profiles/{profile}/urls`                                                                                                                                 |                           必須                           | クエリ `url`                               | `200 {deleted, url}`                                 | `400`, `401`, `404`        | DB 削除・`cheacker_url.json` 原子書出                                  |
+| `GET /api/profiles/{profile}/config`                                                                                                                                  |                           必須                           | パス `profile`                             | `200 {profile, source, config}`                      | `401`, `404`, `500`        | `users/<profile>/config.yaml` → `users/config.yaml` → 空の優先順で取得 |
+| `PUT /api/profiles/{profile}/config`                                                                                                                                  |                           必須                           | JSON `{config}`（または直下オブジェクト）  | `200 {profile, source, config}`                      | `400`, `401`, `404`        | `scan`/`notification`/`screenshot` のみ許可し `atomic_write_text` 保存 |
+| `GET /api/profiles/{profile}/images/{filename}`                                                                                                                       |                           必須                           | パス `profile`, `filename`                 | `200`（画像バイナリ）                                | `400`, `401`, `404`        | `users/<profile>/data/images/<filename>` 配信                          |
+| `GET /api/profiles/{profile}/scans`                                                                                                                                   |                           必須                           | パス `profile`                             | `200 {profile, jobs}`                                | `401`, `404`               | プロファイル別スキャンジョブ履歴一覧（最大20件、降順）                 |
+| `POST /api/profiles/{profile}/scans`                                                                                                                                  |                           必須                           | パス `profile`                             | `202 {job}`                                          | `401`, `404`, `409`, `500` | 二重起動排他・JSON 書出・非同期スキャン起動                            |
+| `GET /api/scans/{job_id}`                                                                                                                                             |                           必須                           | パス `job_id`                              | `200 {job}`                                          | `401`, `404`               | 単一スキャンジョブ状態取得                                             |
+| `GET /api/logs`                                                                                                                                                       |                           必須                           | なし                                       | `200 {logs}`                                         | `401`                      | `log/*.log` メタ情報一覧（最新 50 件）                                 |
+| `GET /api/logs/{filename}`                                                                                                                                            |                           必須                           | パス `filename`, クエリ `tail`（既定 200） | `200 {name, lines, total_lines}`                     | `400`, `401`, `404`        | ログ末尾行（1〜2000 行）と総行数を返却                                 |
+| `POST /api/relay-store/*`（7ルート: `rooms/create`, `rooms/get`, `control-responses/get`, `control/commit`, `events/append`, `leases/expired`, `leases/next-expiry`） |                           必須                           | JSON ペイロード（`room`・CAS入力等）       | `200` JSON（各ストア操作結果）                       | `400`, `401`               | `@wcm/relay-server` の `HttpRelayStore` 向け SQLite 永続化ブリッジ     |
+| `* /relay`・`/relay/{tail:.*}`（`relay_upstream_url` 指定時のみ有効）                                                                                                 | 必須（SSE の `GET .../notifications` は `?token=` も可） | `@csu/transport-http` 準拠リクエスト       | 上流応答（SSE は非バッファリング逐次ストリーミング） | `401`, `404`, `502`        | Node `@wcm/relay-server` への同一オリジンリバースプロキシ              |
 
 ### 3.13 Web管理フロントエンド・リレーワークスペース（F-017、`web/`）
 
 `web/package.json` は npm workspaces（`packages/*`、`apps/*`）として構成され、`libs/control-sync-ui`（`@csu/core`、`@csu/storage-indexeddb`、`@csu/transport-http`、`@csu/relay`）を参照し、Vite で `web/dist/`、TypeScript で各ワークスペースの `dist/` へビルド出力する。
 
-| ワークスペース | 役割・主要モジュール | 制御仕様 |
-| :--- | :--- | :--- |
-| `web/packages/ops-ui-kit` (`@ops-ui/kit`) | 汎用運用UIキット | ・`OpsApiClient`: Bearer 自動付与、401 時トークン破棄（`createLocalTokenStore`）と再認証コールバック、`fetchObjectUrl` による認証付き画像 Blob 取得<br>・`AuthGate`: `/api/health` による認証有無と `relay_enabled` 判定、パスワード/API トークン切替ログイン<br>・`AppShell`: サイドナビ・プロファイルヘッダ領域・ログアウト・テーマ切替<br>・`DataListView` / `JobRunnerPanel` / `SchemaConfigEditor` / `LogTailViewer` / `AuthImage` / `ImageLightboxModal`: 一覧検索、ジョブ起動と実行中自動ポーリング（既定 `pollIntervalMs=2000`）および 409 競合メッセージ表示、スキーマ駆動設定編集、ログ末尾フィルタ表示、認証画像拡大<br>・`useControlSync` + `SyncStatusPill`: `relayUrl` 有効時のみ IndexedDB（`IndexedDbStoragePort`）と HTTP トランスポート（`HttpTransport`）で `SyncEngine` を起動し、未指定時は `Sync: API直結` 表示で単体動作 |
-| `web/apps/web-cheacker` (`@wcm/web-cheacker`) | Web更新チェッカー専用管理画面 | ・`App.tsx` (`WebCheackerConsole`, `resolveRelayUrl`): `VITE_RELAY_URL` 指定時はそちらを優先し、未指定でも `/api/health` の `relay_enabled === true` なら `/relay` へ自動接続する。4画面（監視URL一覧、スキャン実行・履歴、設定 `config.yaml`、ログ閲覧）、スクリーンショット拡大モーダルを提供<br>・`api/webCheackerApi.ts` (`WebCheackerApi`): 3.12 の各 REST エンドポイント呼び出しを型定義とともにカプセル化<br>・`schema/configSchema.ts` (`WEB_CHEACKER_CONFIG_SCHEMA`): `scan`、`notification`、`screenshot` 各セクションの入力制約と既定値スキーマを定義 |
-| `web/apps/relay-server` (`@wcm/relay-server`) | `@csu/relay` 実行サーバー | ・`HttpRelayStore`: `RelayStorePort` を実装し、Python `/api/relay-store/*` を経由して SQLite（WAL + `BEGIN IMMEDIATE`）へ永続化<br>・`createAutoCreateRelayTarget`: 認可・Envelope 検証後の `ROOM_NOT_FOUND` のみを契機に初回アクセスルームを SQLite へ自動生成<br>・`createPythonAuthenticator`: 着信リクエストの Bearer / `?token=` を Python `GET /api/auth/me` で検証<br>・`cli.ts`: `WCM_API_BASE_URL`、`WCM_AUTH_TOKEN`、`WCM_RELAY_HOST`（既定 `127.0.0.1`）、`WCM_RELAY_PORT`（既定 `8787`）で待ち受け |
+| ワークスペース                                | 役割・主要モジュール          | 制御仕様                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| :-------------------------------------------- | :---------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `web/packages/ops-ui-kit` (`@ops-ui/kit`)     | 汎用運用UIキット              | ・`OpsApiClient`: Bearer 自動付与、401 時トークン破棄（`createLocalTokenStore`）と再認証コールバック、`fetchObjectUrl` による認証付き画像 Blob 取得<br>・`AuthGate`: `/api/health` による認証有無と `relay_enabled` 判定、パスワード/API トークン切替ログイン<br>・`AppShell`: サイドナビ・プロファイルヘッダ領域・ログアウト・テーマ切替<br>・`DataListView` / `CardGridView` / `JobRunnerPanel` / `SchemaConfigEditor` / `LogTailViewer` / `AuthImage` / `ImageLightboxModal`: 一覧検索（表形式、または最大列数を指定するカードグリッド。カードグリッドは開閉式の検索パネルと、カードのクリックで開く詳細ドロワーを持ち、パネルの開閉状態を任意で `localStorage` に保存する）、ジョブ起動と実行中自動ポーリング（既定 `pollIntervalMs=2000`）および 409 競合メッセージ表示、スキーマ駆動設定編集、ログ末尾フィルタ表示、認証画像拡大<br>・`useControlSync` + `SyncStatusPill`: `relayUrl` 有効時のみ IndexedDB（`IndexedDbStoragePort`）と HTTP トランスポート（`HttpTransport`）で `SyncEngine` を起動し、未指定時は `Sync: API直結` 表示で単体動作 |
+| `web/apps/web-cheacker` (`@wcm/web-cheacker`) | Web更新チェッカー専用管理画面 | ・`App.tsx` (`WebCheackerConsole`, `resolveRelayUrl`): `VITE_RELAY_URL` 指定時はそちらを優先し、未指定でも `/api/health` の `relay_enabled === true` なら `/relay` へ自動接続する。4画面（監視URL一覧（`CardGridView` による最大4列のカード表示。URL の追加は検索パネルの中、削除は詳細ドロワーで行う）、スキャン実行・履歴、設定 `config.yaml`、ログ閲覧）、スクリーンショット拡大モーダルを提供<br>・`api/webCheackerApi.ts` (`WebCheackerApi`): 3.12 の各 REST エンドポイント呼び出しを型定義とともにカプセル化<br>・`schema/configSchema.ts` (`WEB_CHEACKER_CONFIG_SCHEMA`): `scan`、`notification`、`screenshot` 各セクションの入力制約と既定値スキーマを定義                                                                                                                                                                                                                                                                                                                                                                                     |
+| `web/apps/relay-server` (`@wcm/relay-server`) | `@csu/relay` 実行サーバー     | ・`HttpRelayStore`: `RelayStorePort` を実装し、Python `/api/relay-store/*` を経由して SQLite（WAL + `BEGIN IMMEDIATE`）へ永続化<br>・`createAutoCreateRelayTarget`: 認可・Envelope 検証後の `ROOM_NOT_FOUND` のみを契機に初回アクセスルームを SQLite へ自動生成<br>・`createPythonAuthenticator`: 着信リクエストの Bearer / `?token=` を Python `GET /api/auth/me` で検証<br>・`cli.ts`: `WCM_API_BASE_URL`、`WCM_AUTH_TOKEN`、`WCM_RELAY_HOST`（既定 `127.0.0.1`）、`WCM_RELAY_PORT`（既定 `8787`）で待ち受け                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ---
 
@@ -517,12 +517,12 @@ sequenceDiagram
 
 `SQLiteStateStore` と `web_api.server` およびフロントエンド（`WebCheackerApi` / `@ops-ui/kit`）間で受け渡す論理データ表現。物理テーブル定義は WCM-DS-001 §11 を正本とする。
 
-| DTO名 | 主なフィールド | 備考 |
-| :--- | :--- | :--- |
-| URLレコード（`WatchedUrlRecord`） | `id`, `profile`, `url`, `run_code`, `result_vl`, `updated_datetime`, `full_scan_datetime`, `css_selector_list`（文字列配列）, `web_page_type`, `image_filename`, `created_at` | DB の `css_selector_list` JSON 文字列を配列へ復号して返却 |
-| スキャンジョブ（`OpsJob`） | `id`（UUID v4）, `profile`, `status`（`queued` / `running` / `succeeded` / `failed`）, `trigger_source`, `started_at`, `finished_at`, `exit_code`, `error_message`, `summary`（辞書） | `summary_json` を辞書へ復号して返却 |
-| プロファイル設定応答（`ProfileConfigResponse`） | `profile`, `source`（`profile` / `common` / `default`）, `config`（辞書） | `mail.yaml` の項目は一切含まない |
-| ログ末尾応答（`LogTailResponse`） | `name`, `lines`（文字列配列）, `total_lines`（整数） | `tail` パラメータ範囲は `1..2000` |
+| DTO名                                           | 主なフィールド                                                                                                                                                                        | 備考                                                      |
+| :---------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :-------------------------------------------------------- |
+| URLレコード（`WatchedUrlRecord`）               | `id`, `profile`, `url`, `run_code`, `result_vl`, `updated_datetime`, `full_scan_datetime`, `css_selector_list`（文字列配列）, `web_page_type`, `image_filename`, `created_at`         | DB の `css_selector_list` JSON 文字列を配列へ復号して返却 |
+| スキャンジョブ（`OpsJob`）                      | `id`（UUID v4）, `profile`, `status`（`queued` / `running` / `succeeded` / `failed`）, `trigger_source`, `started_at`, `finished_at`, `exit_code`, `error_message`, `summary`（辞書） | `summary_json` を辞書へ復号して返却                       |
+| プロファイル設定応答（`ProfileConfigResponse`） | `profile`, `source`（`profile` / `common` / `default`）, `config`（辞書）                                                                                                             | `mail.yaml` の項目は一切含まない                          |
+| ログ末尾応答（`LogTailResponse`）               | `name`, `lines`（文字列配列）, `total_lines`（整数）                                                                                                                                  | `tail` パラメータ範囲は `1..2000`                         |
 
 ---
 
@@ -561,26 +561,26 @@ stateDiagram-v2
 
 ## 6. エラー処理一覧
 
-| 事象                                       | 検出箇所                  | 処理                                                               | 利用者への伝達                   |
-| :----------------------------------------- | :------------------------ | :----------------------------------------------------------------- | :------------------------------- |
-| メール通知有効時に `mail.yaml` が無い        | `User`                    | 例外で起動失敗                                                     | コンソール                       |
-| `config.yaml` が不正                       | `User`                    | エラーを記録し空設定                                               | ログ                             |
-| robots.txt が拒否                          | Full、Quick、撮影         | `None`（撮影はURLごとに `None`）                                   | ログ（Fullはエラー一覧にも追加） |
-| ページ取得のタイムアウト・Playwrightエラー | `setup_page`、Full、Quick | リソース解放後に `None`                                            | ログ、エラー一覧                 |
-| メインコンテンツ候補なし                   | Full                      | `None`                                                             | エラー一覧                       |
-| 結果なしページ                             | 3.3                       | `clear_scan_data`                                                  | エラー一覧                       |
-| 想定外の例外                               | `process_url_async`       | スタックトレース記録、エラー一覧へ追加し、次のURLへ                | ログ、エラー一覧                 |
-| 処理時間超過                               | `process_url_async`       | 記録のみ                                                           | エラー一覧                       |
-| 撮影失敗                                   | `save_screenshot`         | 3回再試行後 `None`。通知本文は「スクリーンショット取得失敗」と表示 | メール本文                       |
-| メール送信失敗                             | `send_email`              | 例外が伝播する。保存済みデータは失われない                         | コンソール                       |
-| 認証未設定かつ不安全ローカル許可なし       | `create_app` / `main`     | `ValueError` または引数エラーで起動拒否                            | コンソール                       |
-| 未認証・無効トークンアクセス               | `_auth_middleware`        | `401 unauthorized` 返却                                            | HTTP 応答、UI ログイン画面遷移   |
-| ログイン失敗連続（レート制限超過）         | `_LoginRateLimiter`       | 失敗時は遅延後に `401`、上限超過時は `429 Retry-After` 返却        | HTTP 応答、UI エラー表示         |
-| 同一プロファイルのスキャン二重起動         | `try_create_running_job`  | `ScanAlreadyRunningError` を捕捉し `409 scan_already_running` 返却 | HTTP 応答、UI 競合メッセージ     |
-| 不正URL / 重複URL                          | `validate_http_url` / `add_url` | `400 invalid_url` / `409 duplicate_url` 返却                 | HTTP 応答、UI エラー表示         |
-| 不正プロファイル名・パストラバーサル       | `_resolve_profile_dir` / `_resolve_safe_child` | `404 profile_not_found` / `400 invalid_filename` 返却 | HTTP 応答                        |
-| 許可外 `config.yaml` セクション指定        | `_handle_put_config`      | `400 unsupported_config_section` 返却                              | HTTP 応答                        |
-| サーバー中断によるジョブ残留               | `create_app`（起動時）    | `fail_interrupted_jobs` で `failed` へ更新                         | 警告ログ、ジョブ履歴画面         |
+| 事象                                       | 検出箇所                                       | 処理                                                               | 利用者への伝達                   |
+| :----------------------------------------- | :--------------------------------------------- | :----------------------------------------------------------------- | :------------------------------- |
+| メール通知有効時に `mail.yaml` が無い      | `User`                                         | 例外で起動失敗                                                     | コンソール                       |
+| `config.yaml` が不正                       | `User`                                         | エラーを記録し空設定                                               | ログ                             |
+| robots.txt が拒否                          | Full、Quick、撮影                              | `None`（撮影はURLごとに `None`）                                   | ログ（Fullはエラー一覧にも追加） |
+| ページ取得のタイムアウト・Playwrightエラー | `setup_page`、Full、Quick                      | リソース解放後に `None`                                            | ログ、エラー一覧                 |
+| メインコンテンツ候補なし                   | Full                                           | `None`                                                             | エラー一覧                       |
+| 結果なしページ                             | 3.3                                            | `clear_scan_data`                                                  | エラー一覧                       |
+| 想定外の例外                               | `process_url_async`                            | スタックトレース記録、エラー一覧へ追加し、次のURLへ                | ログ、エラー一覧                 |
+| 処理時間超過                               | `process_url_async`                            | 記録のみ                                                           | エラー一覧                       |
+| 撮影失敗                                   | `save_screenshot`                              | 3回再試行後 `None`。通知本文は「スクリーンショット取得失敗」と表示 | メール本文                       |
+| メール送信失敗                             | `send_email`                                   | 例外が伝播する。保存済みデータは失われない                         | コンソール                       |
+| 認証の環境変数が未設定                     | `create_app` / `main`                          | `ValueError` または引数エラーで起動拒否                            | コンソール                       |
+| 未認証・無効トークンアクセス               | `_auth_middleware`                             | `401 unauthorized` 返却                                            | HTTP 応答、UI ログイン画面遷移   |
+| ログイン失敗連続（レート制限超過）         | `_LoginRateLimiter`                            | 失敗時は遅延後に `401`、上限超過時は `429 Retry-After` 返却        | HTTP 応答、UI エラー表示         |
+| 同一プロファイルのスキャン二重起動         | `try_create_running_job`                       | `ScanAlreadyRunningError` を捕捉し `409 scan_already_running` 返却 | HTTP 応答、UI 競合メッセージ     |
+| 不正URL / 重複URL                          | `validate_http_url` / `add_url`                | `400 invalid_url` / `409 duplicate_url` 返却                       | HTTP 応答、UI エラー表示         |
+| 不正プロファイル名・パストラバーサル       | `_resolve_profile_dir` / `_resolve_safe_child` | `404 profile_not_found` / `400 invalid_filename` 返却              | HTTP 応答                        |
+| 許可外 `config.yaml` セクション指定        | `_handle_put_config`                           | `400 unsupported_config_section` 返却                              | HTTP 応答                        |
+| サーバー中断によるジョブ残留               | `create_app`（起動時）                         | `fail_interrupted_jobs` で `failed` へ更新                         | 警告ログ、ジョブ履歴画面         |
 
 ---
 
@@ -588,43 +588,43 @@ stateDiagram-v2
 
 テストケースと結果は、テスト設計書および今後のテスト計画・結果報告書を正本とする。ここでは機能が保証すべき振る舞いのみを要件IDで定義する。
 
-| 要件ID | 対象  | 保証する振る舞い                                                                        |
-| :----- | :---- | :-------------------------------------------------------------------------------------- |
-| TR-001 | F-002 | ユーザー設定は、ユーザー専用、共通、空設定の優先順で解決される                          |
-| TR-002 | F-003 | ファイルが無い・不正でも、必須列を持つ空の状態で開始できる                              |
-| TR-003 | F-003 | 保存は一時ファイル経由で行われ、書き込み中の失敗で既存ファイルを壊さない                |
-| TR-004 | F-003 | `chk_diff` は `result_vl` が変化した行のURLだけを返す                                   |
-| TR-005 | F-003 | `clear_scan_data` はセレクタ一覧とFull日時のみを消去し、ハッシュを保持する              |
-| TR-006 | F-004 | セレクタ・種別・4日未満の条件を満たすときだけQuickを試み、失敗時はFullへ進む            |
-| TR-007 | F-004 | Full失敗・結果なし・例外のとき、他のURLの処理は継続される                               |
-| TR-008 | F-004 | 同じリンク集合ならハッシュ・状態は変化しない                                            |
-| TR-009 | F-005 | robots.txt が拒否するURLにアクセスしない（Full、Quick、撮影の各経路）                   |
-| TR-010 | F-005 | 保存するプライマリセレクタは、ページ内で複数ヒットする場合に一意なパスへ置換される      |
-| TR-011 | F-005 | 再評価ループは最大5回で終了する                                                         |
-| TR-012 | F-006 | `page_changer` 種別、またはセレクタ一覧が空のQuickは、Fullスキャンにフォールバックする  |
-| TR-013 | F-006 | 最初に成功したセレクタが一覧の先頭へ移る                                                |
-| TR-014 | F-007 | 除外タグ・面積100px²未満の要素は候補にならない                                          |
-| TR-015 | F-007 | `<main>` および `id` に `main` を含む要素は第1段階で加点される                          |
-| TR-016 | F-008 | ページ番号付きURLは `page_changer`、それ以外は `plane` と判定される                     |
-| TR-017 | F-008 | 別ドメインのリンクは最新ページ候補から除外され、現在より大きい番号のときだけ次URLとなる |
-| TR-018 | F-008 | 最新ページへの追従は最大3回で終了する                                                   |
-| TR-019 | F-009 | robots.txt はオリジンごとに1回だけ取得され、取得失敗時は許可として扱われる              |
-| TR-020 | F-009 | 撮影結果は入力URLと同順で、失敗した要素は `None` になる                                 |
-| TR-021 | F-010 | 結果なしキーワード・セレクタを検出するとき、結果なしページと判定される                  |
-| TR-022 | F-010 | SQSは、重み・閾値に従って `Valid`、`Low Quality`、`Invalid/Empty` に分類される          |
-| TR-023 | F-010 | 追加依存が無い環境で `RelevanceScorer` を生成すると `ImportError` になる                |
-| TR-024 | F-012 | `notification.type` が `email` 以外なら、更新通知・エラー通知を送らない                 |
-| TR-025 | F-012 | 通知本文のURL・文字列はエスケープされ、`http`/`https` 以外はリンク化されない            |
-| TR-026 | F-012 | 画像の `cid` が、HTML本文とメール添付で一致する                                         |
-| TR-027 | F-013 | `util_handle_path` は拡張子の有無でファイル・ディレクトリを作り分ける                   |
-| TR-028 | F-014 | `SQLiteStateStore` は空時のみ JSON から取込し、Web 更新後は `atomic_write_text` で `cheacker_url.json` へ書き出す |
-| TR-029 | F-014 | `try_create_running_job` は `BEGIN IMMEDIATE` により同一プロファイルの同時実行を防ぎ、`fail_interrupted_jobs` は起動時に未終了ジョブを `failed` へ回復する |
-| TR-030 | F-015 | `AuthConfig` は PBKDF2-HMAC-SHA256 パスワード検証と HMAC-SHA256 署名付きステートレストークンの有効期限・改ざん検証を行う |
-| TR-031 | F-016 | `create_app` は認証未設定時に常に起動拒否し、無認証オプション（`--allow-insecure-local`）を受け付けない |
-| TR-032 | F-016 | 公開ルート以外の `/api/*` は有効な Bearer トークン無しで `401` を返し、ログイン連続失敗時は `429 Retry-After` を返す |
-| TR-033 | F-016 | プロファイル名検証・ファイル名検証・`is_relative_to` によりパストラバーサルと `sample` 参照・`mail.yaml` 露出を防止する |
+| 要件ID | 対象  | 保証する振る舞い                                                                                                                                               |
+| :----- | :---- | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TR-001 | F-002 | ユーザー設定は、ユーザー専用、共通、空設定の優先順で解決される                                                                                                 |
+| TR-002 | F-003 | ファイルが無い・不正でも、必須列を持つ空の状態で開始できる                                                                                                     |
+| TR-003 | F-003 | 保存は一時ファイル経由で行われ、書き込み中の失敗で既存ファイルを壊さない                                                                                       |
+| TR-004 | F-003 | `chk_diff` は `result_vl` が変化した行のURLだけを返す                                                                                                          |
+| TR-005 | F-003 | `clear_scan_data` はセレクタ一覧とFull日時のみを消去し、ハッシュを保持する                                                                                     |
+| TR-006 | F-004 | セレクタ・種別・4日未満の条件を満たすときだけQuickを試み、失敗時はFullへ進む                                                                                   |
+| TR-007 | F-004 | Full失敗・結果なし・例外のとき、他のURLの処理は継続される                                                                                                      |
+| TR-008 | F-004 | 同じリンク集合ならハッシュ・状態は変化しない                                                                                                                   |
+| TR-009 | F-005 | robots.txt が拒否するURLにアクセスしない（Full、Quick、撮影の各経路）                                                                                          |
+| TR-010 | F-005 | 保存するプライマリセレクタは、ページ内で複数ヒットする場合に一意なパスへ置換される                                                                             |
+| TR-011 | F-005 | 再評価ループは最大5回で終了する                                                                                                                                |
+| TR-012 | F-006 | `page_changer` 種別、またはセレクタ一覧が空のQuickは、Fullスキャンにフォールバックする                                                                         |
+| TR-013 | F-006 | 最初に成功したセレクタが一覧の先頭へ移る                                                                                                                       |
+| TR-014 | F-007 | 除外タグ・面積100px²未満の要素は候補にならない                                                                                                                 |
+| TR-015 | F-007 | `<main>` および `id` に `main` を含む要素は第1段階で加点される                                                                                                 |
+| TR-016 | F-008 | ページ番号付きURLは `page_changer`、それ以外は `plane` と判定される                                                                                            |
+| TR-017 | F-008 | 別ドメインのリンクは最新ページ候補から除外され、現在より大きい番号のときだけ次URLとなる                                                                        |
+| TR-018 | F-008 | 最新ページへの追従は最大3回で終了する                                                                                                                          |
+| TR-019 | F-009 | robots.txt はオリジンごとに1回だけ取得され、取得失敗時は許可として扱われる                                                                                     |
+| TR-020 | F-009 | 撮影結果は入力URLと同順で、失敗した要素は `None` になる                                                                                                        |
+| TR-021 | F-010 | 結果なしキーワード・セレクタを検出するとき、結果なしページと判定される                                                                                         |
+| TR-022 | F-010 | SQSは、重み・閾値に従って `Valid`、`Low Quality`、`Invalid/Empty` に分類される                                                                                 |
+| TR-023 | F-010 | 追加依存が無い環境で `RelevanceScorer` を生成すると `ImportError` になる                                                                                       |
+| TR-024 | F-012 | `notification.type` が `email` 以外なら、更新通知・エラー通知を送らない                                                                                        |
+| TR-025 | F-012 | 通知本文のURL・文字列はエスケープされ、`http`/`https` 以外はリンク化されない                                                                                   |
+| TR-026 | F-012 | 画像の `cid` が、HTML本文とメール添付で一致する                                                                                                                |
+| TR-027 | F-013 | `util_handle_path` は拡張子の有無でファイル・ディレクトリを作り分ける                                                                                          |
+| TR-028 | F-014 | `SQLiteStateStore` は空時のみ JSON から取込し、Web 更新後は `atomic_write_text` で `cheacker_url.json` へ書き出す                                              |
+| TR-029 | F-014 | `try_create_running_job` は `BEGIN IMMEDIATE` により同一プロファイルの同時実行を防ぎ、`fail_interrupted_jobs` は起動時に未終了ジョブを `failed` へ回復する     |
+| TR-030 | F-015 | `AuthConfig` は PBKDF2-HMAC-SHA256 パスワード検証と HMAC-SHA256 署名付きステートレストークンの有効期限・改ざん検証を行う                                       |
+| TR-031 | F-016 | `create_app` は認証未設定時に常に起動拒否し、無認証オプション（`--allow-insecure-local`）を受け付けない                                                        |
+| TR-032 | F-016 | 公開ルート以外の `/api/*` は有効な Bearer トークン無しで `401` を返し、ログイン連続失敗時は `429 Retry-After` を返す                                           |
+| TR-033 | F-016 | プロファイル名検証・ファイル名検証・`is_relative_to` によりパストラバーサルと `sample` 参照・`mail.yaml` 露出を防止する                                        |
 | TR-034 | F-016 | スキャン完了時に `sync_urls_from_json` で DB が更新され、ログ末尾取得・SPA 静的配信（`Cache-Control` / `X-Content-Type-Options: nosniff`）が仕様どおり動作する |
-| TR-035 | F-017 | `@ops-ui/kit` と `@wcm/web-cheacker` は認証ゲート、409 重複エラー表示、設定編集、画像認証取得、`VITE_RELAY_URL` 有無に応じたリレー連携を切り替える |
+| TR-035 | F-017 | `@ops-ui/kit` と `@wcm/web-cheacker` は認証ゲート、409 重複エラー表示、設定編集、画像認証取得、`VITE_RELAY_URL` 有無に応じたリレー連携を切り替える             |
 
 ---
 
@@ -641,14 +641,15 @@ stateDiagram-v2
 
 ## 9. 改訂履歴 (Change Log)
 
-| 版数    | 改訂日     | 変更者 | 変更内容・変更理由 (Why)                                                                                                                                           |
-| :------ | :--------- | :----- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rev.0.1 | 2026-11-24 | xzyozi | 既存実装（develop 7f5d248）から逆起こしして新規作成。設計書が未整備だったため                                                                                      |
-| Rev.0.2 | 2026-11-24 | xzyozi | src 配下への移行、品質評価の分離（search_quality）、utils 集約に合わせてパスを更新。タイムゾーンなし日時の扱いと、本流で到達しない「結果なしページ」分岐を追記     |
-| Rev.0.3 | 2026-11-24 | xzyozi | レビュー指摘に基づき、状態が更新される条件、Fullの二重実行、セレクタ候補、ページ番号の判定、util の関数、通知の挙動などを現状の動作に修正。対応の検討は #92 で管理 |
-| Rev.0.4 | 2026-11-26 | xzyozi | #99（#92 グループB）に基づき、未使用・防御分岐の扱い、撮影無効時の通知表示仕様、`cheack.bat` の整合を反映して現行仕様として確定                                                              |
-| Rev.0.5 | 2026-11-26 | xzyozi | #98（#92 グループA）の不具合修正に伴い、ハッシュ未変化時のメタデータ保存（`update_scan_metadata`）、ループ上限時のセレクタ候補、画像ファイル名サニタイズ、SMTP接続クローズの記述を更新 |
-| Rev.0.6 | 2026-11-26 | xzyozi | #89 に伴い、Full/Quick からの `make_tree` 呼び出し（`wait_for_load=False`・Quick は `include_children=False`・一括JS取得）を更新                                                           |
-| Rev.0.7 | 2026-11-29 | xzyozi | #104（ADR-003）に伴い、`sqlite_store`（F-014）・`web_api.auth`（F-015）・`web_api.server`（F-016）・`web/` UI ワークスペース（F-017）の詳細制御、REST API 契約、ジョブ状態遷移、機能テスト要件を追加 |
-| Rev.0.8 | 2026-12-01 | xzyozi | #112 の `mail.yaml` 任意化に伴う改訂履歴を追記。メール通知の有効判定を `User.email_enabled`（`User.notification_config` は dict 以外を空辞書として扱う）に集約し、`NotificationManager` もこれを参照するよう更新 |
-| Rev.0.9 | 2026-12-02 | xzyozi | `main()` のメール用一時ディレクトリを実行ごとの `tempfile.mkdtemp(prefix="wcm_temp_")` へ変更し、`web_api.server` から `--allow-insecure-local` 無認証起動オプションを削除して常時フェイルクローズ化 |
+| 版数     | 改訂日     | 変更者 | 変更内容・変更理由 (Why)                                                                                                                                                                                         |
+| :------- | :--------- | :----- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rev.0.1  | 2026-11-24 | xzyozi | 既存実装（develop 7f5d248）から逆起こしして新規作成。設計書が未整備だったため                                                                                                                                    |
+| Rev.0.2  | 2026-11-24 | xzyozi | src 配下への移行、品質評価の分離（search_quality）、utils 集約に合わせてパスを更新。タイムゾーンなし日時の扱いと、本流で到達しない「結果なしページ」分岐を追記                                                   |
+| Rev.0.3  | 2026-11-24 | xzyozi | レビュー指摘に基づき、状態が更新される条件、Fullの二重実行、セレクタ候補、ページ番号の判定、util の関数、通知の挙動などを現状の動作に修正。対応の検討は #92 で管理                                               |
+| Rev.0.4  | 2026-11-26 | xzyozi | #99（#92 グループB）に基づき、未使用・防御分岐の扱い、撮影無効時の通知表示仕様、`cheack.bat` の整合を反映して現行仕様として確定                                                                                  |
+| Rev.0.5  | 2026-11-26 | xzyozi | #98（#92 グループA）の不具合修正に伴い、ハッシュ未変化時のメタデータ保存（`update_scan_metadata`）、ループ上限時のセレクタ候補、画像ファイル名サニタイズ、SMTP接続クローズの記述を更新                           |
+| Rev.0.6  | 2026-11-26 | xzyozi | #89 に伴い、Full/Quick からの `make_tree` 呼び出し（`wait_for_load=False`・Quick は `include_children=False`・一括JS取得）を更新                                                                                 |
+| Rev.0.7  | 2026-11-29 | xzyozi | #104（ADR-003）に伴い、`sqlite_store`（F-014）・`web_api.auth`（F-015）・`web_api.server`（F-016）・`web/` UI ワークスペース（F-017）の詳細制御、REST API 契約、ジョブ状態遷移、機能テスト要件を追加             |
+| Rev.0.8  | 2026-12-01 | xzyozi | #112 の `mail.yaml` 任意化に伴う改訂履歴を追記。メール通知の有効判定を `User.email_enabled`（`User.notification_config` は dict 以外を空辞書として扱う）に集約し、`NotificationManager` もこれを参照するよう更新 |
+| Rev.0.9  | 2026-12-02 | xzyozi | `main()` のメール用一時ディレクトリを実行ごとの `tempfile.mkdtemp(prefix="wcm_temp_")` へ変更し、`web_api.server` から `--allow-insecure-local` 無認証起動オプションを削除して常時フェイルクローズ化             |
+| Rev.0.10 | 2026-12-03 | xzyozi | #116 の監視URL一覧のカード表示（`CardGridView`）を 3.13 に反映。6章の起動拒否の事象名を、無認証起動オプションの削除（Rev.0.9）に合わせて「認証の環境変数が未設定」へ修正                                         |
