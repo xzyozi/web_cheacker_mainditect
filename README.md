@@ -136,6 +136,15 @@ pip install ".[quality]"
 
 `src/` への `PYTHONPATH` 設定や仮想環境・環境ファイルの読み込みを自動で行う起動スクリプトを用意しています（ルート直下の `.env` や、`~/.config/web-cheacker/server.env` / `%USERPROFILE%\.config\web-cheacker\server.env` があれば自動で読み込みます）。
 
+* **Web API 認証用パスワードハッシュ・署名鍵の生成:**
+  ```bash
+  # macOS / Linux
+  ./scripts/gen_hash.sh
+  ```
+  ```bat
+  rem Windows (cmd.exe / PowerShell)
+  scripts\gen_hash.bat
+  ```
 * **DB スキーマ移行（初回やアップグレード時）:**
   ```bash
   # macOS / Linux
