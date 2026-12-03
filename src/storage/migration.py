@@ -119,6 +119,21 @@ MIGRATIONS: tuple[Migration, ...] = (
         min_compatible_version=1,
         statements=("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",),
     ),
+    Migration(
+        version=2,
+        description="cheacker_url.json の取り込み記録の表 url_imports を追加する",
+        min_compatible_version=1,
+        statements=(
+            """
+            CREATE TABLE IF NOT EXISTS url_imports (
+                profile TEXT PRIMARY KEY,
+                imported_at TEXT NOT NULL,
+                source_name TEXT NOT NULL,
+                url_count INTEGER NOT NULL
+            )
+            """,
+        ),
+    ),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1].version
