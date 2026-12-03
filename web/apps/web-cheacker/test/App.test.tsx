@@ -93,11 +93,21 @@ describe("WebCheackerConsole", () => {
     fireEvent.click(screen.getByRole("button", { name: "URL を追加" }));
     expect(await screen.findByText("https://example.com/added")).toBeInTheDocument();
 
-    // カードをクリックすると詳細ドロワーにURL情報と削除操作が出る
+    // カードをクリックすると詳細ドロワーにURL情報・コピー・削除操作が出る
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(window.navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
     fireEvent.click(screen.getByRole("button", { name: "https://example.com/added の詳細を開く" }));
     const detail = await screen.findByRole("dialog", { name: "example.com" });
     expect(within(detail).getByText("plane")).toBeInTheDocument();
     expect(within(detail).getByText("main")).toBeInTheDocument();
+    fireEvent.click(within(detail).getByRole("button", { name: "URL をコピー" }));
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledWith("https://example.com/added");
+      expect(within(detail).getByRole("button", { name: "コピー済み" })).toBeInTheDocument();
+    });
     fireEvent.click(within(detail).getByRole("button", { name: "この URL を削除" }));
     await waitFor(() => {
       expect(screen.queryByText("https://example.com/added")).not.toBeInTheDocument();

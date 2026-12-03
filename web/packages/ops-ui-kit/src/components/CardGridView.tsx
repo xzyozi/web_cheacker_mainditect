@@ -77,8 +77,8 @@ export function CardGridView<T>({
   renderDetail,
   getDetailTitle,
   columns = 4,
-  minCardWidth = 220,
-  aspectRatio = "7 / 9",
+  minCardWidth = 240,
+  aspectRatio = "16 / 9",
   searchPlaceholder = "キーワードで絞り込み...",
   emptyMessage = "データがありません",
   panelExtra,
@@ -195,7 +195,6 @@ export function CardGridView<T>({
                 <button
                   type="button"
                   className="ops-cg-card"
-                  style={{ aspectRatio }}
                   aria-label={card.ariaLabel ?? card.title}
                   aria-haspopup="dialog"
                   onClick={(e) => {
@@ -203,21 +202,21 @@ export function CardGridView<T>({
                     setSelectedKey(key);
                   }}
                 >
-                  <span className="ops-cg-media" aria-hidden={card.media ? undefined : true}>
+                  <span className="ops-cg-media" style={{ aspectRatio }} aria-hidden={card.media ? undefined : true}>
                     {card.media ?? <span className="ops-cg-placeholder">{initialOf(card.title)}</span>}
                   </span>
-                  {card.chips && card.chips.length > 0 && (
-                    <span className="ops-cg-overlay ops-cg-top">
-                      {card.chips.map((chip) => (
-                        <span key={chip} className="ops-cg-chip">
-                          {chip}
-                        </span>
-                      ))}
-                    </span>
-                  )}
-                  <span className="ops-cg-overlay ops-cg-bottom">
+                  <span className="ops-cg-body">
                     <span className="ops-cg-title">{card.title}</span>
                     {card.subtitle && <span className="ops-cg-subtitle">{card.subtitle}</span>}
+                    {card.chips && card.chips.length > 0 && (
+                      <span className="ops-cg-chips">
+                        {card.chips.map((chip) => (
+                          <span key={chip} className="ops-cg-chip">
+                            {chip}
+                          </span>
+                        ))}
+                      </span>
+                    )}
                     {card.footer && <span className="ops-cg-footer">{card.footer}</span>}
                   </span>
                 </button>

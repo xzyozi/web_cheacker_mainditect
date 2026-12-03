@@ -111,44 +111,34 @@ export function JobRunnerPanel({
           実行履歴はまだありません
         </div>
       ) : (
-        <div className="ops-table-wrap">
-          <table className="ops-table">
-            <thead>
-              <tr>
-                <th>状態</th>
-                <th>ジョブID</th>
-                <th>起動元</th>
-                <th>開始時刻</th>
-                <th>終了時刻</th>
-                <th>結果 / 詳細</th>
-              </tr>
-            </thead>
-            <tbody>
-              {jobs.map((job) => (
-                <tr key={job.id}>
-                  <td>
-                    <span className={statusBadgeClass(job.status)}>{job.status}</span>
-                  </td>
-                  <td>
-                    <code>{job.id.slice(0, 8)}</code>
-                  </td>
-                  <td>{job.trigger_source}</td>
-                  <td>{job.started_at}</td>
-                  <td>{job.finished_at || "-"}</td>
-                  <td>
-                    {job.error_message ? (
-                      <span style={{ color: "var(--ops-danger)" }}>{job.error_message}</span>
-                    ) : (
-                      <span>
-                        {job.exit_code !== null ? `exit=${job.exit_code}` : "-"}
-                        {Object.keys(job.summary).length > 0 && ` (${JSON.stringify(job.summary)})`}
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="ops-job-grid">
+          {jobs.map((job) => (
+            <article key={job.id} className="ops-card ops-job-card">
+              <div className="ops-job-card-head">
+                <span className={statusBadgeClass(job.status)}>{job.status}</span>
+                <div className="ops-job-card-meta">
+                  <code>{job.id.slice(0, 8)}</code>
+                  <span className="ops-cg-chip">{job.trigger_source}</span>
+                </div>
+              </div>
+              <dl className="ops-cg-detail-list">
+                <dt>開始</dt>
+                <dd>{job.started_at}</dd>
+                <dt>終了</dt>
+                <dd>{job.finished_at || "-"}</dd>
+              </dl>
+              <div className="ops-job-card-result">
+                {job.error_message ? (
+                  <span style={{ color: "var(--ops-danger)" }}>{job.error_message}</span>
+                ) : (
+                  <span style={{ color: "var(--ops-muted)" }}>
+                    {job.exit_code !== null ? `exit=${job.exit_code}` : "処理中 / 結果待ち"}
+                    {Object.keys(job.summary).length > 0 && ` (${JSON.stringify(job.summary)})`}
+                  </span>
+                )}
+              </div>
+            </article>
+          ))}
         </div>
       )}
     </div>

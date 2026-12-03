@@ -46,8 +46,14 @@ describe("CardGridView", () => {
     expect(list.style.getPropertyValue("--ops-cg-cols")).toBe("4");
     expect(list.style.getPropertyValue("--ops-cg-min")).toBe("200px");
     expect(screen.getByText("3 / 3 件")).toBeInTheDocument();
-    // 画像なしカードはタイトル頭文字のプレースホルダを出す
-    expect(screen.getAllByText("A")[0]).toBeInTheDocument();
+    // 画像なしカードはタイトル頭文字のプレースホルダを 16:9 メディア枠に出し、情報は下部本体に表示する
+    const firstCard = screen.getByRole("button", { name: "alpha.example.com" });
+    const mediaBox = firstCard.querySelector(".ops-cg-media") as HTMLElement;
+    const bodyBox = firstCard.querySelector(".ops-cg-body") as HTMLElement;
+    expect(mediaBox.style.aspectRatio).toBe("16 / 9");
+    expect(within(mediaBox).getByText("A")).toBeInTheDocument();
+    expect(within(bodyBox).getByText("alpha.example.com")).toBeInTheDocument();
+    expect(within(bodyBox).getByText("plane")).toBeInTheDocument();
   });
 
   it("キーワードで絞り込み、0件なら空メッセージを出す", () => {
