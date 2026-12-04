@@ -29,7 +29,7 @@ from .app_config import (
     validate_profile_name,
     validate_section,
 )
-from .exit_codes import EXIT_URL_FILE_UNREADABLE
+from .exit_codes import EXIT_JOB_LOST, EXIT_SCAN_ALREADY_RUNNING, EXIT_URL_FILE_UNREADABLE
 from .migration import ensure_database
 
 logger = logging.getLogger(__name__)
@@ -306,6 +306,8 @@ class DuplicateUrlError(ValueError):
 class ScanAlreadyRunningError(RuntimeError):
     """同一プロファイルでスキャンジョブが既に実行中の場合に送出される。"""
 
+    exit_code = EXIT_SCAN_ALREADY_RUNNING
+
     def __init__(self, job_id: str) -> None:
         self.job_id = job_id
         super().__init__(f"Scan job '{job_id}' is already running for this profile.")
@@ -313,6 +315,8 @@ class ScanAlreadyRunningError(RuntimeError):
 
 class JobNotOwnedError(RuntimeError):
     """``adopt_job`` で、ジョブが存在しない・プロファイルが違う・``running`` でない場合に送出される。"""
+
+    exit_code = EXIT_JOB_LOST
 
     def __init__(self, job_id: str, reason: str) -> None:
         self.job_id = job_id
@@ -322,6 +326,8 @@ class JobNotOwnedError(RuntimeError):
 
 class JobLostError(RuntimeError):
     """持っているはずのジョブが ``running`` でなくなっていた場合に送出される（取り消された、時間切れ）。"""
+
+    exit_code = EXIT_JOB_LOST
 
     def __init__(self, job_id: str) -> None:
         self.job_id = job_id
