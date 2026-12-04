@@ -1,0 +1,1169 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UI比較: 既存HTML(cheacker_tool.html)とWeb管理画面</title>
+  <style>
+    /* report-base.css 版 2026-12-03 : HTMLレポート共通スタイル。単一ファイルにするため、全文を削らず・変えずに <style> へ貼り付けて使う。 */
+    :root {
+      --c-primary: #1a3a6b;
+      --c-bg: #f4f6fa;
+      --c-text: #222;
+      --c-line: #d0d6e0;
+      --c-head: #e8eef8;
+      --c-win: #e3f5e6;
+      --c-muted: #666;
+      --c-a: #2e9e5b;
+      --c-b: #c0392b;
+      --c-c: #e08a1e;
+    }
+
+    body {
+      font-family: "Yu Gothic UI", "Meiryo", sans-serif;
+      margin: 0;
+      background: var(--c-bg);
+      color: var(--c-text);
+      line-height: 1.7;
+    }
+
+    .report-header {
+      background: var(--c-primary);
+      color: #fff;
+      padding: 28px 40px;
+    }
+
+    .report-header__title {
+      margin: 0 0 6px;
+      font-size: 26px;
+    }
+
+    .report-header__meta {
+      margin: 0;
+      opacity: .85;
+      font-size: 14px;
+    }
+
+    .report-main {
+      max-width: 1000px;
+      margin: 24px auto;
+      padding: 0 20px 40px;
+    }
+
+    .section {
+      background: #fff;
+      border-radius: 8px;
+      padding: 20px 28px;
+      margin-bottom: 20px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, .1);
+    }
+
+    .section__title {
+      border-left: 5px solid var(--c-primary);
+      padding-left: 10px;
+      font-size: 20px;
+      margin-top: 0;
+    }
+
+    .section__sub {
+      font-size: 16px;
+      margin: 18px 0 6px;
+    }
+
+    .table {
+      border-collapse: collapse;
+      width: 100%;
+      font-size: 14px;
+      margin: 10px 0;
+    }
+
+    .table th,
+    .table td {
+      border: 1px solid var(--c-line);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    .table th {
+      background: var(--c-head);
+    }
+
+    .table__num {
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .table__win {
+      background: var(--c-win);
+      font-weight: bold;
+    }
+
+    .note {
+      font-size: 12px;
+      color: var(--c-muted);
+    }
+
+    .cards {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .card {
+      flex: 1 1 260px;
+      border: 1px solid var(--c-line);
+      border-radius: 8px;
+      padding: 14px 16px;
+      border-top: 5px solid var(--c-primary);
+    }
+
+    .card__title {
+      margin: 0 0 6px;
+    }
+
+    .card--a {
+      border-top-color: var(--c-a);
+    }
+
+    .card--b {
+      border-top-color: var(--c-b);
+    }
+
+    .card--c {
+      border-top-color: var(--c-c);
+    }
+
+    .bar {
+      background: #dde3ee;
+      border-radius: 4px;
+      height: 18px;
+      margin: 3px 0 10px;
+    }
+
+    .bar__fill {
+      display: block;
+      height: 100%;
+      border-radius: 4px;
+      background: var(--c-primary);
+      color: #fff;
+      font-size: 12px;
+      padding-left: 6px;
+      line-height: 18px;
+      white-space: nowrap;
+    }
+
+    .callout {
+      background: #fff8e5;
+      border-left: 5px solid var(--c-c);
+      padding: 8px 14px;
+      margin: 10px 0;
+      font-size: 14px;
+    }
+
+    .list {
+      margin: 6px 0;
+    }
+
+    /* code: コード、ファイル名、列名などの表記。表の中では長い名前を折り返す */
+    code {
+      font-family: Consolas, "MS Gothic", monospace;
+      font-size: 90%;
+      background: #eef1f6;
+      padding: 0 4px;
+      border-radius: 3px;
+    }
+
+    .table code {
+      overflow-wrap: anywhere;
+    }
+
+    /* toc: 目次。長いレポート（節が5つ以上）で使う */
+    .toc {
+      display: flex;
+      gap: 6px 16px;
+      flex-wrap: wrap;
+      background: #fff;
+      border-radius: 8px;
+      padding: 10px 20px;
+      margin-bottom: 20px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, .1);
+      font-size: 14px;
+    }
+
+    .toc a {
+      color: var(--c-primary);
+      text-decoration: none;
+    }
+
+    /* badge: 状態・分類の表示。修飾子は色の調子だけを表し、意味はバッジの文字で書く（対応表は references/writing-rules.md）。
+   ok=完了・問題なし / ng=要対応 / warn=未決・未確認 / info=変更・置き換え / muted=対象外・任意・未着手。
+   背景色は、白文字とのコントラスト比を 4.5:1 以上にしている（ok 5.3、ng 5.4、warn 5.6、info 5.9、muted 5.4） */
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: bold;
+      padding: 1px 8px;
+      border-radius: 10px;
+      color: #fff;
+      white-space: nowrap;
+      vertical-align: middle;
+    }
+
+    .badge--ok {
+      background: #1e7b46;
+    }
+
+    .badge--ng {
+      background: var(--c-b);
+    }
+
+    .badge--warn {
+      background: #a35200;
+    }
+
+    .badge--info {
+      background: #8e44ad;
+    }
+
+    .badge--muted {
+      background: #5f6b7d;
+    }
+
+    /* flow: 縦の処理フロー。修飾子を付けなければ ok にあたる。--ng / --warn / --muted は badge と同じ意味 */
+    .flow {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .flow__step {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      border: 1px solid var(--c-line);
+      border-left: 6px solid var(--c-a);
+      border-radius: 6px;
+      padding: 10px 14px;
+      background: #fff;
+    }
+
+    .flow__step--ng {
+      border-left-color: var(--c-b);
+      background: #fdf1f0;
+      border-style: dashed;
+      border-left-style: solid;
+    }
+
+    .flow__step--warn {
+      border-left-color: var(--c-c);
+      background: #fff8e5;
+    }
+
+    .flow__step--muted {
+      border-left-color: #8a94a6;
+      background: #f3f4f6;
+      color: #555;
+    }
+
+    .flow__no {
+      flex: 0 0 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--c-primary);
+      color: #fff;
+      font-weight: bold;
+      text-align: center;
+      line-height: 28px;
+      font-size: 14px;
+    }
+
+    .flow__body {
+      flex: 1;
+      font-size: 14px;
+    }
+
+    .flow__head {
+      font-weight: bold;
+      font-size: 15px;
+    }
+
+    .flow__src {
+      font-size: 12px;
+      color: var(--c-muted);
+    }
+
+    .flow__arrow {
+      text-align: center;
+      color: var(--c-primary);
+      font-size: 18px;
+      line-height: 22px;
+    }
+
+    /* pipe: 横のつながり（ツール → DB → 後続処理など） */
+    .pipe {
+      display: flex;
+      align-items: stretch;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .pipe__box {
+      flex: 1 1 150px;
+      border: 2px solid var(--c-primary);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 13px;
+      background: #fff;
+    }
+
+    .pipe__box--a {
+      border-color: var(--c-a);
+      background: #f1faf4;
+    }
+
+    .pipe__box--db {
+      border-color: #5b6b8a;
+      background: #f2f4f8;
+    }
+
+    .pipe__title {
+      font-weight: bold;
+      font-size: 14px;
+      margin-bottom: 4px;
+    }
+
+    .pipe__arrow {
+      align-self: center;
+      font-size: 22px;
+      color: var(--c-primary);
+    }
+
+    /* diagram: インラインSVGの構成図。色は node--a/b/c/base で塗り分け、legend で説明する */
+    .diagram {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    .diagram__node--a {
+      fill: #e6f4ea;
+      stroke: var(--c-a);
+    }
+
+    .diagram__node--b {
+      fill: #fdecea;
+      stroke: var(--c-b);
+    }
+
+    .diagram__node--c {
+      fill: #fff4e2;
+      stroke: var(--c-c);
+    }
+
+    .diagram__node--base {
+      fill: var(--c-head);
+      stroke: var(--c-primary);
+    }
+
+    .diagram__label {
+      font-size: 15px;
+      font-weight: bold;
+      fill: #222;
+    }
+
+    .diagram__small {
+      font-size: 12px;
+      fill: #555;
+    }
+
+    .diagram__layer {
+      font-size: 13px;
+      font-weight: bold;
+      fill: var(--c-muted);
+    }
+
+    .diagram__edge {
+      stroke: #8a94a6;
+      stroke-width: 1.8;
+      fill: none;
+      marker-end: url(#arrow);
+    }
+
+    .diagram__edge--a {
+      stroke: var(--c-a);
+    }
+
+    .diagram__edge--dash {
+      stroke: var(--c-b);
+      stroke-dasharray: 6 4;
+    }
+
+    .diagram__edge-label {
+      font-size: 12px;
+      fill: #333;
+    }
+
+    .legend {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      margin-top: 8px;
+    }
+
+    .legend__item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .legend__swatch {
+      width: 16px;
+      height: 12px;
+      border: 1px solid #999;
+      display: inline-block;
+    }
+
+    /* question: 壁打ちの質問・推奨回答・決定 */
+    .question {
+      border: 1px solid var(--c-line);
+      border-radius: 8px;
+      padding: 12px 16px;
+      margin: 12px 0;
+    }
+
+    .question--current {
+      border: 2px solid var(--c-c);
+    }
+
+    .question__title {
+      margin: 0 0 6px;
+      font-size: 16px;
+    }
+
+    .question__rec {
+      background: #f3faf5;
+      border-left: 4px solid var(--c-a);
+      padding: 6px 12px;
+      margin: 6px 0;
+    }
+
+    /* matrix: 対応表（行 × 列の ●）。table と併用する */
+    .matrix td,
+    .matrix th {
+      text-align: center;
+    }
+
+    .matrix td:first-child,
+    .matrix th:first-child {
+      text-align: left;
+    }
+
+    .matrix__on {
+      background: var(--c-win);
+      font-weight: bold;
+    }
+
+    .tag {
+      display: inline-block;
+      font-size: 12px;
+      padding: 0 8px;
+      border-radius: 10px;
+      border: 1px solid var(--c-line);
+      margin-right: 4px;
+    }
+
+    .tag--a {
+      background: #e6f4ea;
+    }
+
+    .tag--b {
+      background: #fdecea;
+    }
+
+    .tag--c {
+      background: #fff4e2;
+    }
+
+    /* parts: 値の分解（IDやコードを構成要素に分けて説明）。変わる部分は --dyn */
+    .parts {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      align-items: stretch;
+      margin: 10px 0;
+    }
+
+    .parts__cell {
+      border: 2px solid var(--c-primary);
+      border-radius: 6px;
+      padding: 6px 10px;
+      text-align: center;
+      font-size: 13px;
+      background: #fff;
+      min-width: 90px;
+    }
+
+    .parts__cell--dyn {
+      border-color: var(--c-b);
+      background: #fdf1f0;
+    }
+
+    .parts__val {
+      font-family: Consolas, "MS Gothic", monospace;
+      font-size: 18px;
+      font-weight: bold;
+    }
+
+    .parts__lbl {
+      font-size: 12px;
+      color: var(--c-muted);
+    }
+
+    /* 印刷: 目次を消す。分割を避けるのは小さい単位だけにする（長い節を丸ごと次のページへ送らないため）。
+   ブラウザは既定で背景色を印刷しないので、背景色で意味を出す部品は色を残す */
+    @media print {
+      body {
+        background: #fff;
+      }
+
+      .toc {
+        display: none;
+      }
+
+      .section {
+        box-shadow: none;
+      }
+
+      .section__title,
+      .section__sub {
+        break-after: avoid;
+      }
+
+      .card,
+      .callout,
+      .flow__step,
+      .question,
+      .diagram,
+      .table tr {
+        break-inside: avoid;
+      }
+
+      .badge,
+      .bar,
+      .bar__fill,
+      .flow__no,
+      .legend__swatch,
+      .matrix__on,
+      .table__win,
+      .tag {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <header class="report-header">
+    <h1 class="report-header__title">UI比較: 既存HTML(cheacker_tool.html)とWeb管理画面</h1>
+    <p class="report-header__meta">監視URL一覧の画面レイアウト検討 ｜ 作成日: 2026-12-04 ｜ 情報時点: 2026-12-04（ブランチ
+      develop、コミット 7780f7a）｜ 更新日: 2026-12-04</p>
+  </header>
+  <main class="report-main">
+
+    <nav class="toc">
+      <a href="#s1">1. 結論</a><a href="#s2">2. 比較対象</a><a href="#s3">3. 画面レイアウトの差異</a><a href="#s4">4. データ項目の差異</a><a
+        href="#s5">5. 差異から見えること</a><a href="#s6">6. レイアウト案</a><a href="#s7">7. 決めてほしいこと</a><a href="#s8">8. 根拠</a><a
+        href="#s9">9. 出典</a><a href="#s10">10. 訂正と実装状況</a>
+    </nav>
+
+    <section class="section" id="s1">
+      <h2 class="section__title">1. 結論</h2>
+      <ul class="list">
+        <li>既存HTML（<code>cheacker_tool.html</code>）は Material Manager
+          という別の資料メモ帳で、監視機能を持ちません。タイトル・タグ・メモ・お気に入り・並び順・ページ送りがあります。現行のWeb管理画面（監視URL一覧）には、このどれもありません。</li>
+        <li>
+          現行画面は、変化の判定値（<code>result_vl</code>）をDBに持っていますが、画面に出していませんでした。監視ツールの主目的である「更新の発見」が、一覧で分かりにくくなっていました。
+        </li>
+        <li>案A（現行カードに、更新状態のバッジ・並び順・ページ送りを足す）を実装しました。DBの変更は要りません。初版の記述に誤りがあり、末尾の「訂正と実装状況」で直しています。</li>
+      </ul>
+    </section>
+
+    <section class="section" id="s2">
+      <h2 class="section__title">2. 比較対象</h2>
+      <table class="table">
+        <tr>
+          <th>項目</th>
+          <th>既存HTML</th>
+          <th>現行Web管理画面</th>
+        </tr>
+        <tr>
+          <td>ファイル</td>
+          <td><code>cheacker_tool.html</code>（1ファイル、約1,870行）</td>
+          <td><code>web/apps/web-cheacker/src/App.tsx</code> と
+            <code>web/packages/ops-ui-kit/src/</code>（<code>CardGridView.tsx</code>、<code>AppShell.tsx</code>、<code>styles.css</code>
+            ほか）
+          </td>
+        </tr>
+        <tr>
+          <td>名称</td>
+          <td>Material Manager v4.4</td>
+          <td>Web更新チェッカー（Remote Ops Console）</td>
+        </tr>
+        <tr>
+          <td>用途</td>
+          <td>資料（URL・ファイルパス）のメモ帳。監視はしない</td>
+          <td>監視URLの管理、スキャン実行、設定編集、ログ閲覧</td>
+        </tr>
+        <tr>
+          <td>技術</td>
+          <td>React 18 UMD + Babel（ブラウザ内変換）+ Tailwind CDN</td>
+          <td>React 18 + TypeScript + Vite。自前CSS（<code>ops-*</code> クラス）</td>
+        </tr>
+        <tr>
+          <td>データの置き場</td>
+          <td>ブラウザが選んだローカルフォルダのJSONと画像（File System Access API）</td>
+          <td>サーバーのSQLite。HTTP APIとBearer認証で取得</td>
+        </tr>
+        <tr>
+          <td>配信</td>
+          <td>HTMLを直接開く</td>
+          <td>ビルド後の <code>web/dist/</code> を <code>aiohttp</code> が配信</td>
+        </tr>
+      </table>
+      <p class="note">既存HTMLは、現行画面の前身として置き換えられました（ADR-003、WCM-BD-001）。画面の見せ方には、現行画面に引き継がれていないものがあります。</p>
+    </section>
+
+    <section class="section" id="s3">
+      <h2 class="section__title">3. 画面レイアウトの差異</h2>
+
+      <h3 class="section__sub">3.1 全体構造</h3>
+      <table class="table">
+        <tr>
+          <th>要素</th>
+          <th>既存HTML</th>
+          <th>現行Web管理画面</th>
+        </tr>
+        <tr>
+          <td>全体の枠</td>
+          <td>中央寄せの1カラム（<code>max-w-7xl</code>）。縦に積むだけ</td>
+          <td>左サイドバー240px + 上部バー + 本文（最大幅1200px）。モバイルは下部ナビ</td>
+        </tr>
+        <tr>
+          <td>ナビゲーション</td>
+          <td>タブ2つ（すべて / お気に入り）</td>
+          <td>4項目（監視URL一覧 / スキャン実行・履歴 / 設定 / ログ閲覧）</td>
+        </tr>
+        <tr>
+          <td>ヘッダー</td>
+          <td>タイトル、現在のフォルダ名、検索、並び順、ダークモード、接続ボタンを1枚のカードに並べる</td>
+          <td>検索は一覧ページ内のパネルにある。上部バーにはプロファイル選択、同期状態、テーマ切替、ログアウト</td>
+        </tr>
+        <tr>
+          <td>テーマ</td>
+          <td>ダーク/ライト切替</td>
+          <td>ダーク/ライト切替（同等）</td>
+        </tr>
+      </table>
+
+      <h3 class="section__sub">3.2 一覧ページ</h3>
+      <table class="table">
+        <tr>
+          <th>要素</th>
+          <th>既存HTML</th>
+          <th>現行Web管理画面</th>
+        </tr>
+        <tr>
+          <td>追加フォーム</td>
+          <td>一覧の上に常時表示（画像、パス、タイトル、タグ、メモ、追加ボタン）</td>
+          <td>検索パネル内にURL入力1つだけ。パネルは最小化できる</td>
+        </tr>
+        <tr>
+          <td>検索</td>
+          <td>ヘッダーの丸型入力。タイトル・メモ・パス・タグが対象。空白区切りで全語に一致（AND）</td>
+          <td>パネル内の入力。URL・ページ種別・セレクタが対象</td>
+        </tr>
+        <tr>
+          <td>並び順</td>
+          <td>新しい順 / 古い順 / タイトルA-Z</td>
+          <td><span class="badge badge--ok">実装済み</span> 更新が新しい順（既定）/ 登録が新しい順 / ホスト名順（案A）</td>
+        </tr>
+        <tr>
+          <td>絞り込み</td>
+          <td>タグのクリックで検索語に入れる。お気に入りタブ</td>
+          <td><span class="badge badge--ng">なし</span></td>
+        </tr>
+        <tr>
+          <td>件数表示</td>
+          <td>ページ番号のみ</td>
+          <td>「n / m 件」</td>
+        </tr>
+        <tr>
+          <td>列数</td>
+          <td>画面幅で1 / 2 / 3 / 4列。余白24px</td>
+          <td>最小幅220pxで自動。最大4列</td>
+        </tr>
+        <tr>
+          <td>ページ送り</td>
+          <td>12件ごと。ページ番号とジャンプ入力付き</td>
+          <td><span class="badge badge--ok">実装済み</span> 24件ごと。24件以下なら出さない。前へ/次へのみ（案A）</td>
+        </tr>
+      </table>
+
+      <h3 class="section__sub">3.3 カード1枚の構成</h3>
+      <svg class="diagram" viewBox="0 0 700 320" role="img"
+        aria-label="既存HTMLのカードと、現行Web管理画面のカード（どちらも画像が上、情報が下）の構成比較。現行カードの橙色は案Aで足した状態バッジ">
+        <text class="diagram__layer" x="30" y="18">既存HTML（Material Manager）</text>
+        <rect class="diagram__node--base" x="30" y="30" width="250" height="280" rx="8" />
+        <rect class="diagram__node--c" x="30" y="30" width="250" height="130" rx="8" />
+        <text class="diagram__label" x="155" y="88" text-anchor="middle">画像 16:9</text>
+        <text class="diagram__small" x="155" y="108" text-anchor="middle">なければファビコン・拡張子アイコン</text>
+        <circle class="diagram__node--base" cx="254" cy="52" r="12" />
+        <text class="diagram__small" x="254" y="56" text-anchor="middle">ピン</text>
+        <text class="diagram__label" x="44" y="186">タイトル ✎</text>
+        <text class="diagram__small" x="44" y="206">#タグ #タグ #タグ（色分け）</text>
+        <rect class="diagram__node--base" x="44" y="216" width="222" height="48" rx="4" />
+        <text class="diagram__small" x="55" y="244">メモ欄（最大高100px、スクロール）</text>
+        <text class="diagram__small" x="44" y="290">作成日時</text>
+        <text class="diagram__small" x="266" y="290" text-anchor="end">[パスをコピー]</text>
+
+        <text class="diagram__layer" x="400" y="18">現行Web管理画面</text>
+        <rect class="diagram__node--base" x="400" y="30" width="200" height="200" rx="8" />
+        <rect class="diagram__node--a" x="400" y="30" width="200" height="113" rx="8" />
+        <text class="diagram__label" x="500" y="82" text-anchor="middle">スクリーンショット 16:9</text>
+        <text class="diagram__small" x="500" y="102" text-anchor="middle">ページの上端を見せる</text>
+        <rect class="diagram__node--c" x="410" y="40" width="62" height="18" rx="9" />
+        <text class="diagram__small" x="441" y="53" text-anchor="middle">更新あり</text>
+        <text class="diagram__label" x="412" y="166">ホスト名</text>
+        <text class="diagram__small" x="412" y="184">URL全文（2行で省略）</text>
+        <text class="diagram__small" x="412" y="202">チップ: 種別 ／ セレクタN件</text>
+        <text class="diagram__small" x="412" y="222">更新: 更新日時</text>
+        <text class="diagram__small" x="612" y="130">クリックで</text>
+        <text class="diagram__small" x="612" y="146">右ドロワー</text>
+        <text class="diagram__small" x="612" y="162">（詳細）</text>
+      </svg>
+      <div class="legend">
+        <span class="legend__item"><span class="legend__swatch" style="background:#fff4e2"></span>既存HTMLの画像エリア</span>
+        <span class="legend__item"><span class="legend__swatch" style="background:#e6f4ea"></span>現行のスクリーンショット</span>
+        <span class="legend__item"><span class="legend__swatch"
+            style="background:#fff4e2"></span>案Aで足した状態バッジ（実装済み）</span>
+        <span class="legend__item"><span class="legend__swatch" style="background:#e8eef8"></span>文字・操作の領域</span>
+      </div>
+      <table class="table">
+        <tr>
+          <th>要素</th>
+          <th>既存HTML</th>
+          <th>現行Web管理画面</th>
+        </tr>
+        <tr>
+          <td>画像の代替</td>
+          <td>ファビコン、拡張子別アイコン、「Web Link」表示の順</td>
+          <td>タイトルの頭文字</td>
+        </tr>
+        <tr>
+          <td>上部</td>
+          <td>ピン留めボタン。ホバー時に削除ボタン</td>
+          <td>画像の左上に状態バッジ（案Aで追加、実装済み）</td>
+        </tr>
+        <tr>
+          <td>タイトル</td>
+          <td>利用者が付けたタイトル。クリックでURLを開く</td>
+          <td>URLのホスト名。クリックで詳細ドロワー</td>
+        </tr>
+        <tr>
+          <td>補足</td>
+          <td>色分けタグ、メモ欄</td>
+          <td>URL全文、チップ（ページ種別、セレクタ件数）</td>
+        </tr>
+        <tr>
+          <td>編集</td>
+          <td>カード内でその場編集（タイトル、パス、タグ、メモ、画像）</td>
+          <td><span class="badge badge--ng">なし</span></td>
+        </tr>
+        <tr>
+          <td>詳細</td>
+          <td>画像クリックで全画面表示</td>
+          <td>右ドロワー。スクリーンショット（拡大可）、URL、種別、更新日時、Full日時、登録日時、セレクタ、削除ボタン</td>
+        </tr>
+      </table>
+    </section>
+
+    <section class="section" id="s4">
+      <h2 class="section__title">4. データ項目の差異</h2>
+      <table class="table">
+        <tr>
+          <th>項目</th>
+          <th>既存HTML</th>
+          <th>現行Web管理画面（<code>WatchedUrlRecord</code>）</th>
+          <th>現行の状態</th>
+        </tr>
+        <tr>
+          <td>タイトル</td>
+          <td>あり（利用者入力）</td>
+          <td>なし。ホスト名で代用</td>
+          <td><span class="badge badge--ng">未実装</span></td>
+        </tr>
+        <tr>
+          <td>タグ</td>
+          <td>あり（色分け、候補表示）</td>
+          <td>なし</td>
+          <td><span class="badge badge--ng">未実装</span></td>
+        </tr>
+        <tr>
+          <td>メモ</td>
+          <td>あり</td>
+          <td>なし</td>
+          <td><span class="badge badge--ng">未実装</span></td>
+        </tr>
+        <tr>
+          <td>お気に入り</td>
+          <td>あり</td>
+          <td>なし</td>
+          <td><span class="badge badge--ng">未実装</span></td>
+        </tr>
+        <tr>
+          <td>画像</td>
+          <td>利用者がアップロード。PDFは1ページ目</td>
+          <td>スキャンが撮ったスクリーンショット（<code>image_filename</code>）</td>
+          <td><span class="badge badge--ok">表示あり</span></td>
+        </tr>
+        <tr>
+          <td>登録日時</td>
+          <td>あり（<code>createdAt</code>）</td>
+          <td><code>created_at</code></td>
+          <td><span class="badge badge--warn">詳細にだけ表示</span></td>
+        </tr>
+        <tr>
+          <td>更新日時</td>
+          <td>なし</td>
+          <td><code>updated_datetime</code>（リンクのハッシュ変化を検知した日時）</td>
+          <td><span class="badge badge--ok">カードと詳細に表示</span></td>
+        </tr>
+        <tr>
+          <td>最後に結果が変わって保存された日時</td>
+          <td>なし</td>
+          <td><code>run_code</code>。結果が変わった行にだけ書かれ、変化なしのスキャンでは更新されない。<b>最終チェック日時としては使えない</b>（訂正 2026-12-04）</td>
+          <td><span class="badge badge--ng">画面に未表示</span></td>
+        </tr>
+        <tr>
+          <td>変化の判定値</td>
+          <td>なし</td>
+          <td><code>result_vl</code>（ページ内リンクのSHA-256。前回値との比較はスキャン側が行う）</td>
+          <td><span class="badge badge--ng">画面に未表示</span></td>
+        </tr>
+        <tr>
+          <td>セレクタ・ページ種別</td>
+          <td>なし</td>
+          <td><code>css_selector_list</code>、<code>web_page_type</code></td>
+          <td><span class="badge badge--ok">表示あり</span></td>
+        </tr>
+        <tr>
+          <td>Fullスキャン日時</td>
+          <td>なし</td>
+          <td><code>full_scan_datetime</code></td>
+          <td><span class="badge badge--warn">詳細にだけ表示</span></td>
+        </tr>
+      </table>
+    </section>
+
+    <section class="section" id="s5">
+      <h2 class="section__title">5. 差異から見えること</h2>
+      <ul class="list">
+        <li><b>「いつ更新されたか」が一覧で分かりにくい。</b> 現行カードは、更新日時を下部に小さく出すだけです。更新があったカードを目立たせる仕組みも、更新順に並べ替える手段もありません。</li>
+        <li><b>整理の手段が検索だけ。</b> 既存HTMLにあったタイトル・タグ・メモ・お気に入り・並び順・ページ送りがありません。件数が増えると、全件が1ページに並びます。</li>
+        <li><b>同じホストのURLを見分けにくい。</b> カードの見出しはホスト名です。同じホストの別URLは、サブタイトルのURLでしか区別できません。画像がなければ頭文字だけが表示されます。</li>
+        <li><b>画像の見せ方が違う。</b> 既存HTMLは16:9で中央を切り取ります。現行も 52cf9d1 で16:9の画像の下に情報を置く形になり、ページの上部を見せます。</li>
+      </ul>
+      <div class="callout">既存HTMLの機能をすべて戻す必要はありません。監視ツールとして先に足りないのは、更新状態の表示と並べ替えです。</div>
+    </section>
+
+    <section class="section" id="s6">
+      <h2 class="section__title">6. レイアウト案</h2>
+      <p>どの案も、サイドバー + 上部バーの全体構造は変えません（スキャン実行やログなど他のページがあるため）。変えるのは「監視URL一覧」ページです。</p>
+
+      <h3 class="section__sub">案Aのレイアウト（推奨）</h3>
+      <svg class="diagram" viewBox="0 0 700 340" role="img"
+        aria-label="案Aの画面レイアウト。左にサイドバー、上に上部バー、その下に検索パネル、4列のカード、ページ送りを並べ、橙色の部分が追加要素">
+        <rect class="diagram__node--base" x="20" y="20" width="110" height="300" rx="6" />
+        <text class="diagram__label" x="75" y="44" text-anchor="middle">サイドバー</text>
+        <text class="diagram__small" x="75" y="70" text-anchor="middle">監視URL一覧</text>
+        <text class="diagram__small" x="75" y="90" text-anchor="middle">スキャン実行・履歴</text>
+        <text class="diagram__small" x="75" y="110" text-anchor="middle">設定</text>
+        <text class="diagram__small" x="75" y="130" text-anchor="middle">ログ閲覧</text>
+        <rect class="diagram__node--base" x="140" y="20" width="540" height="34" rx="6" />
+        <text class="diagram__small" x="152" y="42">監視URL一覧</text>
+        <text class="diagram__small" x="668" y="42" text-anchor="end">プロファイル ｜ 同期状態 ｜ テーマ ｜ ログアウト</text>
+        <rect class="diagram__node--c" x="140" y="62" width="540" height="58" rx="6" />
+        <text class="diagram__label" x="152" y="84">検索・URL追加パネル（最小化可）</text>
+        <text class="diagram__small" x="152" y="104">検索入力 ｜ URL追加 ｜ 並び順（更新が新しい順 / 登録が新しい順 / ホスト名順）　n / m 件</text>
+
+        <rect class="diagram__node--base" x="140" y="130" width="126" height="160" rx="6" />
+        <rect class="diagram__node--c" x="148" y="138" width="62" height="16" rx="8" />
+        <text class="diagram__small" x="179" y="150" text-anchor="middle">更新あり</text>
+        <text class="diagram__label" x="150" y="258">ホスト名</text>
+        <text class="diagram__small" x="150" y="274">更新: 日時</text>
+
+        <rect class="diagram__node--base" x="274" y="130" width="126" height="160" rx="6" />
+        <rect class="diagram__node--c" x="282" y="138" width="62" height="16" rx="8" />
+        <text class="diagram__small" x="313" y="150" text-anchor="middle">変化なし</text>
+        <text class="diagram__label" x="284" y="258">ホスト名</text>
+        <text class="diagram__small" x="284" y="274">更新: 日時</text>
+
+        <rect class="diagram__node--base" x="408" y="130" width="126" height="160" rx="6" />
+        <rect class="diagram__node--c" x="416" y="138" width="62" height="16" rx="8" />
+        <text class="diagram__small" x="447" y="150" text-anchor="middle">未チェック</text>
+        <text class="diagram__label" x="418" y="258">ホスト名</text>
+        <text class="diagram__small" x="418" y="274">更新: -</text>
+
+        <rect class="diagram__node--base" x="542" y="130" width="138" height="160" rx="6" />
+        <rect class="diagram__node--c" x="550" y="138" width="62" height="16" rx="8" />
+        <text class="diagram__small" x="581" y="150" text-anchor="middle">変化なし</text>
+        <text class="diagram__label" x="552" y="258">ホスト名</text>
+        <text class="diagram__small" x="552" y="274">更新: 日時</text>
+
+        <rect class="diagram__node--c" x="140" y="298" width="540" height="22" rx="6" />
+        <text class="diagram__small" x="410" y="313" text-anchor="middle">ページ送り（件数が多い場合）</text>
+      </svg>
+      <div class="legend">
+        <span class="legend__item"><span class="legend__swatch" style="background:#e8eef8"></span>現行のまま</span>
+        <span class="legend__item"><span class="legend__swatch"
+            style="background:#fff4e2"></span>案Aで足した部分（並び順、状態バッジ、ページ送り）</span>
+      </div>
+      <p class="note">カードの画像は省略して描いています。実際は、各カードの上半分に、16:9のスクリーンショットが入ります。</p>
+
+      <h3 class="section__sub">3案の内容</h3>
+      <div class="cards">
+        <div class="card card--a">
+          <h4 class="card__title">案A: 現行カードに状態を足す <span class="badge badge--ok">推奨</span></h4>
+          <ul class="list">
+            <li>カード左上に「更新あり / 変化なし / 未チェック」のバッジを足す。判定は <code>updated_datetime</code> と <code>result_vl</code> を使う（実装済み）。
+            </li>
+            <li>「最終チェック」は足さない。DBに、変化なしのスキャンを含む最終チェック時刻がないため。</li>
+            <li>検索パネルに並び順を足す。</li>
+            <li>件数が多い場合のページ送りを足す。</li>
+          </ul>
+          <p class="note">データ項目の追加は不要。画面だけで完結する。</p>
+        </div>
+        <div class="card card--b">
+          <h4 class="card__title">案B: 既存HTML型（画像が上、情報が下）</h4>
+          <ul class="list">
+            <li>カードを、上に画像、下に情報エリアの2段にする。</li>
+            <li>情報エリアに、ホスト名、URL、種別、更新日時を並べる。</li>
+          </ul>
+          <p class="note">この形は 52cf9d1 で現行カードにほぼ入っているため、案Bとして追加で作る部分は残っていない。</p>
+        </div>
+        <div class="card card--c">
+          <h4 class="card__title">案C: 表とカードの切替</h4>
+          <ul class="list">
+            <li>切替ボタンで、カードと行表示を選べるようにする。</li>
+            <li>行表示の列は、ホスト名、URL、種別、更新日時。</li>
+            <li><code>ops-ui-kit</code> に <code>DataListView.tsx</code> が残っており、部品を再利用できる。</li>
+          </ul>
+          <p class="note">件数が多いときは探しやすい。画面の種類が増えるぶん、保守が増える。</p>
+        </div>
+      </div>
+
+      <h3 class="section__sub">比較</h3>
+      <table class="table">
+        <tr>
+          <th>観点</th>
+          <th>案A</th>
+          <th>案B</th>
+          <th>案C</th>
+        </tr>
+        <tr>
+          <td>作業量</td>
+          <td class="table__win">小</td>
+          <td>中</td>
+          <td>中〜大</td>
+        </tr>
+        <tr>
+          <td>DB変更</td>
+          <td class="table__win">不要</td>
+          <td class="table__win">不要</td>
+          <td class="table__win">不要</td>
+        </tr>
+        <tr>
+          <td>更新の発見しやすさ</td>
+          <td class="table__win">高い（状態チップ）</td>
+          <td>中</td>
+          <td class="table__win">高い（列で並べ替え）</td>
+        </tr>
+        <tr>
+          <td>一覧性（1画面の件数）</td>
+          <td>現行と同じ</td>
+          <td>少なくなる</td>
+          <td class="table__win">行表示は多い</td>
+        </tr>
+        <tr>
+          <td>既存HTMLらしさ</td>
+          <td>低い</td>
+          <td class="table__win">高い</td>
+          <td>中</td>
+        </tr>
+      </table>
+      <p class="note">案Aを土台にして、件数が増えて探しにくくなった段階で案Cを足す、という進め方ができます。</p>
+    </section>
+
+    <section class="section" id="s7">
+      <h2 class="section__title">7. 決めてほしいこと</h2>
+      <table class="table">
+        <tr>
+          <th>ID</th>
+          <th>内容</th>
+          <th>状態</th>
+          <th>条件・既定値・決める人</th>
+        </tr>
+        <tr>
+          <td>Q-1</td>
+          <td>既存HTMLの<b>タイトル・タグ・メモ・お気に入り</b>を引き継ぐか。引き継ぐ場合は、SQLiteのスキーマ変更（WCM-DS-001）とAPIの追加が必要で、画面だけの変更では済まない</td>
+          <td><span class="badge badge--warn">未決定</span></td>
+          <td>監視URLを手で整理したい要望があるかで決まる。決まらないときは、引き継がない（案Aのみ）。決める人: 利用者</td>
+        </tr>
+        <tr>
+          <td>Q-2</td>
+          <td>監視URLの想定件数。数十件までならページ送りは不要。数百件なら要る</td>
+          <td><span class="badge badge--warn">未確認</span></td>
+          <td>実際の登録件数で決まる。決まらないときは、ページ送りを付けず全件表示にする。決める人: 利用者</td>
+        </tr>
+        <tr>
+          <td>Q-3</td>
+          <td>「更新あり」を出す条件。候補は、(1) <code>updated_datetime</code> が直近N日以内、(2) 利用者が既読にするまで。「最終チェックより後」は、最終チェック時刻がないため選べない
+          </td>
+          <td><span class="badge badge--warn">未決定</span></td>
+          <td>(3) は既読の保存先（DB）が要る。決まらないときは (1) のN=7日（推測による仮の値）。決める人: 利用者</td>
+        </tr>
+        <tr>
+          <td>Q-4</td>
+          <td>案A・B・Cのどれで進めるか</td>
+          <td><span class="badge badge--warn">未決定</span></td>
+          <td>決まらないときは案A。決める人: 利用者</td>
+        </tr>
+      </table>
+    </section>
+
+    <section class="section" id="s8">
+      <h2 class="section__title">8. 根拠</h2>
+      <table class="table">
+        <tr>
+          <th>主張</th>
+          <th>根拠（ソース・データ）</th>
+        </tr>
+        <tr>
+          <td>既存HTMLのカードは、画像16:9の下に情報エリア</td>
+          <td><code>cheacker_tool.html</code> の <code>MaterialCard</code>（画像エリアは <code>pt-[56.25%]</code>、画像なしは
+            <code>h-32</code>）
+          </td>
+        </tr>
+        <tr>
+          <td>既存HTMLは並び順3種とページ送り（12件）を持つ</td>
+          <td><code>cheacker_tool.html</code> の <code>sortOrder</code>（newest / oldest /
+            title_asc）、<code>itemsPerPage = 12</code>、<code>Pagination</code></td>
+        </tr>
+        <tr>
+          <td>既存HTMLの検索対象はタイトル・メモ・パス・タグ</td>
+          <td><code>cheacker_tool.html</code>
+            の検索フィルタ（<code>item.title</code>、<code>item.prompt</code>、<code>item.resourcePath</code>、<code>item.tags</code>）
+          </td>
+        </tr>
+        <tr>
+          <td>初版の現行カードには、並び順・ページ送りがなかった（案Aで追加）</td>
+          <td><code>CardGridView.tsx</code>（案A実装前は <code>filtered.map</code> で全件を描画し、並び替えの処理なし。<code>aspectRatio</code>
+            の既定は <code>16 / 9</code>）。実装後は <code>sortOptions</code>・<code>pageSize</code> を追加</td>
+        </tr>
+        <tr>
+          <td>初版の現行カードは <code>run_code</code>・<code>result_vl</code> を使っていなかった（案Aで <code>result_vl</code> と
+            <code>updated_datetime</code> を状態バッジに使う）
+          </td>
+          <td><code>App.tsx</code> の <code>getUrlCard</code> と <code>renderUrlDetail</code>（参照している項目は
+            <code>url</code>、<code>web_page_type</code>、<code>updated_datetime</code>、<code>full_scan_datetime</code>、<code>created_at</code>、<code>css_selector_list</code>、<code>image_filename</code>）
+          </td>
+        </tr>
+        <tr>
+          <td><code>run_code</code> は、結果が変わった行にだけ書かれる保存時刻。<code>result_vl</code> はリンクのSHA-256</td>
+          <td><code>docs/design/WCM-DD-001_詳細設計書.md</code> の <code>DataManager</code>
+            の節（<code>save_data</code>、<code>update_scan_result</code>）</td>
+        </tr>
+        <tr>
+          <td>全体構造は サイドバー240px + 上部バー + 本文最大1200px</td>
+          <td><code>styles.css</code>（<code>.ops-shell</code> の
+            <code>grid-template-columns: 240px 1fr</code>）、<code>AppShell.tsx</code>
+          </td>
+        </tr>
+      </table>
+    </section>
+
+    <section class="section" id="s9">
+      <h2 class="section__title">9. 出典</h2>
+      <ul class="list">
+        <li><code>cheacker_tool.html</code>（確認日 2026-12-04）</li>
+        <li>
+          <code>web/apps/web-cheacker/src/App.tsx</code>、<code>web/apps/web-cheacker/src/api/webCheackerApi.ts</code>（確認日
+          2026-12-04）
+        </li>
+        <li>
+          <code>web/packages/ops-ui-kit/src/components/CardGridView.tsx</code>、<code>layout/AppShell.tsx</code>、<code>styles.css</code>（確認日
+          2026-12-04）
+        </li>
+        <li>
+          <code>docs/design/WCM-DD-001_詳細設計書.md</code>、<code>docs/adr/ADR-003_web-ui-control-sync-and-sqlite.md</code>、<code>docs/analysis/UIフォーマット_カードグリッド.md</code>（確認日
+          2026-12-04）
+        </li>
+      </ul>
+      <p class="note">同じ内容のMarkdown版: <a href="./UI比較_既存HTMLとWeb管理画面.md">UI比較_既存HTMLとWeb管理画面.md</a></p>
+    </section>
+
+    <section class="section" id="s10">
+      <h2 class="section__title">10. 訂正と実装状況（2026-12-04）</h2>
+      <h3 class="section__sub">訂正</h3>
+      <ul class="list">
+        <li><b><code>run_code</code> は最終チェック日時ではない。</b> 初版は「最終チェック日時」と書きましたが、誤りです。<code>run_code</code>
+          は、結果が変わった行にだけ書かれます（<code>save_data</code>）。変化なしのスキャンでは更新されません。案Aから「最終チェック」を外しました。</li>
+        <li><b>現行カードは、初版の記述より先に変わっていた。</b> 初版は「画像全面 + 下部オーバーレイ」と書きましたが、<code>develop</code> の
+          52cf9d1（2026-12-03）で、すでに16:9の画像の下に情報を置く形になっていました。初版は、古いブランチ（fix/single-source-urls-d2）を読んで書いています。</li>
+      </ul>
+      <h3 class="section__sub">案Aの実装内容（未コミット）</h3>
+      <table class="table">
+        <tr>
+          <th>項目</th>
+          <th>内容</th>
+          <th>状態</th>
+        </tr>
+        <tr>
+          <td>状態バッジ</td>
+          <td>画像の左上に表示。未チェック（<code>result_vl</code> と <code>updated_datetime</code>
+            が空）、更新あり（<code>updated_datetime</code> が直近7日以内）、変化なし（上記以外）</td>
+          <td><span class="badge badge--ok">実装済み</span></td>
+        </tr>
+        <tr>
+          <td>並び順</td>
+          <td>更新が新しい順（既定）、登録が新しい順、ホスト名順。検索パネルの上部バーに選択欄</td>
+          <td><span class="badge badge--ok">実装済み</span></td>
+        </tr>
+        <tr>
+          <td>ページ送り</td>
+          <td>1ページ24件。24件以下なら出さない。検索や並び順の変更で1ページ目へ戻る</td>
+          <td><span class="badge badge--ok">実装済み</span></td>
+        </tr>
+        <tr>
+          <td>最終チェック</td>
+          <td>データがないため作らない</td>
+          <td><span class="badge badge--muted">対象外</span></td>
+        </tr>
+        <tr>
+          <td>テスト・型検査</td>
+          <td>Vitest のテストを追加済み。この環境には Node.js がなく、実行できていない。<code>npm --prefix web test</code> と
+            <code>npm --prefix web run typecheck</code> が必要</td>
+          <td><span class="badge badge--warn">未確認</span></td>
+        </tr>
+      </table>
+      <div class="callout">既知の限界: 初回スキャンも「ハッシュが空から変わった」扱いで <code>updated_datetime</code>
+        が入るため、登録直後のURLは7日間「更新あり」になります。「7日」は暫定値で、Q-3 で決まります。</div>
+    </section>
+
+  </main>
+</body>
+
+</html>
