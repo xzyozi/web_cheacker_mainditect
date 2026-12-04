@@ -17,28 +17,31 @@ from typing import Any, Awaitable, Callable
 
 import aiohttp
 from aiohttp import web
-import yaml
 
 from storage import (
+    ConfigFileUnreadableError,
+    ConfigRevisionConflictError,
+    ConfigSectionChange,
+    ConfigValidationError,
     DuplicateUrlError,
     InvalidUrlError,
+    ProfileConfig,
     ScanAlreadyRunningError,
     SchemaError,
     SQLiteStateStore,
     UrlFileUnreadableError,
-    atomic_write_text,
 )
+from storage.app_config import allowed_sections, is_valid_profile_name
 from storage.sqlite_store import validate_http_url
 from web_api.auth import AuthConfig
 
 logger = logging.getLogger(__name__)
 
-_PROFILE_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _BASE_PATH_SEGMENT_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _HEAD_TAG_RE = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
-_RESERVED_PROFILES = {"sample"}
 _PUBLIC_ROUTES = {("GET", "/api/health"), ("POST", "/api/auth/login")}
-_ALLOWED_CONFIG_SECTIONS = {"scan", "notification", "screenshot"}
+# 許可する節の一覧は、正本サーバーと CLI が共有する一元定義（config/config_schema.json）から読む
+_ALLOWED_CONFIG_SECTIONS = frozenset(allowed_sections())
 
 
 class _BackgroundTasks:
@@ -175,9 +178,8 @@ def _is_relay_path(path: str) -> bool:
 
 
 def _validate_profile_name(profile: str) -> str | None:
-    if not _PROFILE_RE.fullmatch(profile) or profile in _RESERVED_PROFILES:
-        return None
-    return profile
+    # プロファイル名の検査は CLI と共有する（storage.app_config）
+    return profile if is_valid_profile_name(profile) else None
 
 
 def _resolve_profile_dir(base_dir: Path, profile: str) -> Path | None:
@@ -386,36 +388,119 @@ async def _handle_delete_url(request: web.Request) -> web.Response:
     return web.json_response({"deleted": True, "url": target_url})
 
 
-def _sync_read_config(profile_dir: Path, base_dir: Path) -> tuple[str, dict[str, Any]]:
-    user_cfg_path = profile_dir / "config.yaml"
-    common_cfg_path = base_dir / "users" / "config.yaml"
-    for candidate_source, candidate_path in (("profile", user_cfg_path), ("common", common_cfg_path)):
-        if candidate_path.is_file():
-            loaded = yaml.safe_load(candidate_path.read_text(encoding="utf-8"))
-            cfg_data = loaded if isinstance(loaded, dict) else {}
-            return candidate_source, cfg_data
-    return "default", {}
+def _import_legacy_config_file(store: SQLiteStateStore, profile: str, profile_dir: Path) -> None:
+    """プロファイルの config.yaml を、一度だけ取り込む。読めなくても、設定の取得・保存は警告にとどめる。"""
+    try:
+        store.import_config_file_once(profile, profile_dir / "config.yaml")
+    except ConfigFileUnreadableError as e:
+        logger.warning(str(e))
+
+
+def _common_config_path(request: web.Request) -> Path:
+    return request.app[BASE_DIR_KEY] / "users" / "config.yaml"
+
+
+def _config_response(profile: str, resolved: ProfileConfig) -> dict[str, Any]:
+    return {
+        "profile": profile,
+        "source": resolved.source,
+        "config": resolved.config,
+        "sections": resolved.section_states(),
+    }
+
+
+def _unsupported_sections_response(sections: Any) -> web.Response | None:
+    unknown = sorted(str(name) for name in sections if name not in _ALLOWED_CONFIG_SECTIONS)
+    if unknown:
+        return web.json_response({"error": "unsupported_config_section", "sections": unknown}, status=400)
+    return None
 
 
 async def _handle_get_config(request: web.Request) -> web.Response:
     profile = request.match_info["profile"]
-    base_dir = request.app[BASE_DIR_KEY]
-    profile_dir = _resolve_profile_dir(base_dir, profile)
+    profile_dir = _resolve_profile_dir(request.app[BASE_DIR_KEY], profile)
+    if profile_dir is None:
+        return web.json_response({"error": "profile_not_found"}, status=404)
+
+    store = request.app[STORE_KEY]
+    common_path = _common_config_path(request)
+
+    def _load() -> ProfileConfig:
+        _import_legacy_config_file(store, profile, profile_dir)
+        return store.get_profile_config(profile, common_path)
+
+    resolved = await asyncio.to_thread(_load)
+    return web.json_response(_config_response(profile, resolved))
+
+
+async def _handle_patch_config(request: web.Request) -> web.Response:
+    """変えた節だけを、節ごとの版番号付きで保存する。版番号が1つでも違えば何も保存せず 409（ADR-004 2.4）。"""
+    profile = request.match_info["profile"]
+    profile_dir = _resolve_profile_dir(request.app[BASE_DIR_KEY], profile)
     if profile_dir is None:
         return web.json_response({"error": "profile_not_found"}, status=404)
 
     try:
-        source, cfg_data = await asyncio.to_thread(_sync_read_config, profile_dir, base_dir)
-    except (yaml.YAMLError, OSError, UnicodeDecodeError):
-        logger.exception(f"Failed to read config for profile '{profile}'")
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    sections = body.get("sections") if isinstance(body, dict) else None
+    if not isinstance(sections, dict) or not sections:
         return web.json_response(
-            {"error": "config_read_failed", "message": "Failed to read configuration file."}, status=500
+            {"error": "invalid_payload", "message": "'sections' must be a non-empty object."}, status=400
         )
+    unsupported = _unsupported_sections_response(sections)
+    if unsupported is not None:
+        return unsupported
 
-    return web.json_response({"profile": profile, "source": source, "config": cfg_data})
+    changes: dict[str, ConfigSectionChange] = {}
+    for name, entry in sections.items():
+        if not isinstance(entry, dict) or "revision" not in entry or "value" not in entry:
+            return web.json_response(
+                {
+                    "error": "invalid_section_payload",
+                    "section": name,
+                    "message": "'revision' and 'value' are required.",
+                },
+                status=400,
+            )
+        revision = entry["revision"]
+        if revision is not None and (isinstance(revision, bool) or not isinstance(revision, int)):
+            return web.json_response({"error": "invalid_revision", "section": name}, status=400)
+        value = entry["value"]
+        if value is not None and not isinstance(value, dict):
+            return web.json_response({"error": "invalid_section_type", "section": name}, status=400)
+        changes[name] = ConfigSectionChange(revision, value)
+
+    store = request.app[STORE_KEY]
+    common_path = _common_config_path(request)
+
+    def _save() -> ProfileConfig:
+        _import_legacy_config_file(store, profile, profile_dir)
+        return store.save_profile_config(profile, changes, common_path)
+
+    try:
+        resolved = await asyncio.to_thread(_save)
+    except ConfigValidationError as e:
+        return web.json_response({"error": "invalid_config_value", "details": e.errors}, status=400)
+    except ConfigRevisionConflictError as e:
+        return web.json_response(
+            {
+                "error": "revision_conflict",
+                "profile": profile,
+                "sections": {name: section.to_dict() for name, section in e.conflicts.items()},
+            },
+            status=409,
+        )
+    return web.json_response(_config_response(profile, resolved))
 
 
 async def _handle_put_config(request: web.Request) -> web.Response:
+    """非推奨（互換のため残す）。画面が PATCH に移る次の変更で削除する。
+
+    送られた各節を今効いている値と比べ、違う節だけを版番号を確かめずに書く。古い画面が送る
+    ``screenshot.temporary_dir`` などの廃止した項目は、比べる前に取り除く。
+    """
     profile = request.match_info["profile"]
     profile_dir = _resolve_profile_dir(request.app[BASE_DIR_KEY], profile)
     if profile_dir is None:
@@ -432,20 +517,25 @@ async def _handle_put_config(request: web.Request) -> web.Response:
     if not isinstance(raw_config, dict):
         return web.json_response({"error": "invalid_config"}, status=400)
 
-    unknown_sections = set(raw_config.keys()) - _ALLOWED_CONFIG_SECTIONS
-    if unknown_sections:
-        return web.json_response(
-            {"error": "unsupported_config_section", "sections": sorted(unknown_sections)},
-            status=400,
-        )
+    unsupported = _unsupported_sections_response(raw_config)
+    if unsupported is not None:
+        return unsupported
     for sec, val in raw_config.items():
         if not isinstance(val, dict):
             return web.json_response({"error": "invalid_section_type", "section": sec}, status=400)
 
-    target = profile_dir / "config.yaml"
-    yaml_text = yaml.safe_dump(raw_config, allow_unicode=True, sort_keys=False)
-    await asyncio.to_thread(atomic_write_text, target, yaml_text)
-    return web.json_response({"profile": profile, "source": "profile", "config": raw_config})
+    store = request.app[STORE_KEY]
+    common_path = _common_config_path(request)
+
+    def _replace() -> ProfileConfig:
+        _import_legacy_config_file(store, profile, profile_dir)
+        return store.replace_changed_sections(profile, raw_config, common_path)
+
+    try:
+        resolved = await asyncio.to_thread(_replace)
+    except ConfigValidationError as e:
+        return web.json_response({"error": "invalid_config_value", "details": e.errors}, status=400)
+    return web.json_response(_config_response(profile, resolved))
 
 
 async def _handle_get_image(request: web.Request) -> web.StreamResponse:
@@ -562,6 +652,7 @@ async def _handle_start_scan(request: web.Request) -> web.Response:
     def _create_job() -> dict[str, Any]:
         # 読めない取り込み元ファイルがあるプロファイルは、直すまでスキャンしない（ジョブも作らない）
         store.import_url_file_once(profile, json_path)
+        store.import_config_file_once(profile, profile_dir / "config.yaml")
         return store.try_create_running_job(profile, trigger_source="web")
 
     try:
@@ -570,6 +661,9 @@ async def _handle_start_scan(request: web.Request) -> web.Response:
         # ファイルのパスは応答に含めない（内部パスを露出しない）
         message = f"取り込み元の cheacker_url.json を読めません（{e.reason}）。直すか、不要なら削除してください。"
         return web.json_response({"error": "url_file_unreadable", "message": message}, status=409)
+    except ConfigFileUnreadableError as e:
+        message = f"取り込み元の config.yaml を読めません（{e.reason}）。直すか、不要なら削除してください。"
+        return web.json_response({"error": "config_file_unreadable", "message": message}, status=409)
     except ScanAlreadyRunningError as e:
         return web.json_response({"error": "scan_already_running", "job_id": e.job_id}, status=409)
 
@@ -862,6 +956,8 @@ def create_app(
             web.post(f"{p}/api/profiles/{{profile}}/urls", _handle_add_url),
             web.delete(f"{p}/api/profiles/{{profile}}/urls", _handle_delete_url),
             web.get(f"{p}/api/profiles/{{profile}}/config", _handle_get_config),
+            web.patch(f"{p}/api/profiles/{{profile}}/config", _handle_patch_config),
+            # 非推奨: 画面が PATCH に移る次の変更で削除する
             web.put(f"{p}/api/profiles/{{profile}}/config", _handle_put_config),
             web.get(f"{p}/api/profiles/{{profile}}/images/{{filename}}", _handle_get_image),
             web.get(f"{p}/api/profiles/{{profile}}/scans", _handle_list_profile_scans),

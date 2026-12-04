@@ -539,6 +539,70 @@ def test_cli_reports_unreadable_legacy_url_file_with_its_own_exit_code(tmp_path,
     assert broken.exists()
 
 
+def _write_profile_config_file(base, profile, content):
+    path = base / "users" / profile / "config.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def test_cli_previews_and_imports_profile_config_files_once(tmp_path, capsys):
+    db = tmp_path / "data" / "state.db"
+    db.parent.mkdir()
+    _make_legacy_db(db)
+    good = _write_profile_config_file(tmp_path, "jav", "scan:\n  worker_threads: 4\nscreenshot:\n  temporary_dir: x\n")
+    common = tmp_path / "users" / "config.yaml"
+    common.write_text("notification:\n  type: email\n", encoding="utf-8")
+    base = ["--base-dir", str(tmp_path)]
+
+    # ドライラン: 予定を表示するだけで、ファイルも DB も変えない。共通の users/config.yaml は対象外
+    assert migrate_cli_main(["--db", str(db), "--dry-run", *base]) == 0
+    out = capsys.readouterr().out
+    assert "jav: 節 scan, screenshot（ない節 notification は既定値で作る）" in out
+    assert "temporary_dir" in out
+    assert good.exists() and common.exists()
+    assert "config_imports" not in _tables(db)
+
+    assert migrate_cli_main(["--db", str(db), *base]) == 0
+    out = capsys.readouterr().out
+    assert "config.yaml の取り込み:" in out
+    assert "jav: ファイルから scan, screenshot、既定値で notification、config.yaml.imported へ名前を変更" in out
+    assert not good.exists() and good.with_name("config.yaml.imported").is_file()
+    assert common.is_file()
+    store = SQLiteStateStore(db)
+    resolved = store.get_profile_config("jav", common)
+    assert resolved.config["scan"] == {"worker_threads": 4}
+    assert resolved.config["notification"] == {"type": "none", "notify_on_error": False}
+    assert _read(db, "SELECT profile, source_name FROM config_imports") == [("jav", "config.yaml")]
+
+    # 取り込み済みのプロファイルは、ファイルがあっても読まない
+    _write_profile_config_file(tmp_path, "jav", "scan: [\n")
+    assert migrate_cli_main(["--db", str(db), *base]) == 0
+    assert "jav: 取り込み済みのため、読み飛ばしました" in capsys.readouterr().out
+
+
+def test_cli_reports_unreadable_profile_config_with_exit_code_81(tmp_path, capsys):
+    db = tmp_path / "data" / "state.db"
+    db.parent.mkdir()
+    SQLiteStateStore(db)
+    broken = _write_profile_config_file(tmp_path, "jav", "- not\n- a mapping\n")
+    good = _write_profile_config_file(tmp_path, "other", "")
+    base = ["--base-dir", str(tmp_path)]
+
+    assert migrate_cli_main(["--db", str(db), "--dry-run", *base]) == 81
+    out = capsys.readouterr().out
+    assert "jav: 読めません（最上位が辞書ではない）" in out
+    assert "other: 節 なし" in out
+
+    assert migrate_cli_main(["--db", str(db), *base]) == 81
+    captured = capsys.readouterr()
+    assert "jav: 取り込めません" in captured.err and "読めない config.yaml があります" in captured.err
+    # 読めないファイルは名前も変えず記録もしない。読めるプロファイルは取り込む
+    assert broken.is_file()
+    assert _read(db, "SELECT profile FROM config_imports") == [("other",)]
+    assert not good.exists()
+
+
 def test_server_main_stops_with_migration_exit_code_for_legacy_database(tmp_path, monkeypatch, capsys):
     (tmp_path / "data").mkdir()
     _make_legacy_db(tmp_path / "data" / "web_cheacker.db")

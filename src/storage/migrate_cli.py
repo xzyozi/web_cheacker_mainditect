@@ -6,8 +6,9 @@
     python -m storage.migrate_cli --db data/web_cheacker.db
 
 実行の前に、Web API サーバーと OS の定期タスク（スキャン）を止めること。
-移行のあと、`--base-dir` 配下の `users/<プロファイル>/cheacker_url.json` を、プロファイルごとに一度だけ DB へ取り込む
-（取り込んだファイルは名前に `.imported` が付く）。ドライランでは、取り込む予定のファイルを表示するだけで変更しない。
+移行のあと、`--base-dir` 配下の `users/<プロファイル>/cheacker_url.json` と `users/<プロファイル>/config.yaml` を、
+プロファイルごとに一度だけ DB へ取り込む（取り込んだファイルは名前に `.imported` が付く。共通の `users/config.yaml` は
+取り込まない）。ドライランでは、取り込む予定のファイルを表示するだけで変更しない。
 管理用 CLI（ADR-004 の D-7）を作るときは、この処理を呼ぶ。
 """
 
@@ -17,11 +18,19 @@ import argparse
 from pathlib import Path
 import sys
 
+from .app_config import allowed_sections, is_valid_profile_name
 from .migration import MigrationReport, SchemaError, migrate_database
-from .sqlite_store import SQLiteStateStore, UrlFileUnreadableError, read_url_file_records
+from .sqlite_store import (
+    ConfigFileUnreadableError,
+    SQLiteStateStore,
+    UrlFileUnreadableError,
+    read_config_file,
+    read_url_file_records,
+)
 
 DEFAULT_DB_PATH = "data/web_cheacker.db"
 URL_FILE_NAME = "cheacker_url.json"
+CONFIG_FILE_NAME = "config.yaml"
 
 
 def _print_report(report: MigrationReport) -> None:
@@ -112,6 +121,71 @@ def _import_url_files(store: SQLiteStateStore, base_dir: Path) -> bool:
     return all_readable
 
 
+def _config_files(base_dir: Path) -> list[tuple[str, Path]]:
+    """``users/<プロファイル>/config.yaml`` の一覧（共通の ``users/config.yaml`` と、不正なプロファイル名は除く）。"""
+    users_dir = base_dir / "users"
+    if not users_dir.is_dir():
+        return []
+    return [
+        (entry.name, entry / CONFIG_FILE_NAME)
+        for entry in sorted(users_dir.iterdir(), key=lambda p: p.name)
+        if entry.is_dir() and is_valid_profile_name(entry.name) and (entry / CONFIG_FILE_NAME).is_file()
+    ]
+
+
+def _preview_config_files(base_dir: Path) -> bool:
+    """ドライラン: 取り込む予定の config.yaml を表示する。読めないファイルがあれば False。"""
+    files = _config_files(base_dir)
+    if not files:
+        print("取り込む config.yaml はありません。")
+        return True
+    all_readable = True
+    print("取り込む予定の config.yaml（DB に取り込み済みのプロファイルは、実行時に読み飛ばします）:")
+    for profile, path in files:
+        try:
+            sections, warnings = read_config_file(path)
+        except ConfigFileUnreadableError as exc:
+            all_readable = False
+            print(f"  - {profile}: 読めません（{exc.reason}）")
+            continue
+        missing = [name for name in allowed_sections() if name not in sections]
+        line = f"  - {profile}: 節 {', '.join(sections) or 'なし'}"
+        if missing:
+            line += f"（ない節 {', '.join(missing)} は既定値で作る）"
+        print(line)
+        for message in warnings:
+            print(f"      警告: {message}")
+    return all_readable
+
+
+def _import_config_files(store: SQLiteStateStore, base_dir: Path) -> bool:
+    """プロファイルの config.yaml を、プロファイルごとに一度だけ取り込む。読めないファイルがあれば False。"""
+    all_readable = True
+    for profile, path in _config_files(base_dir):
+        try:
+            result = store.import_config_file_once(profile, path)
+        except ConfigFileUnreadableError as exc:
+            all_readable = False
+            print(f"  - {profile}: 取り込めません。{exc}", file=sys.stderr)
+            continue
+        if result.status == "already_imported":
+            print(f"  - {profile}: 取り込み済みのため、読み飛ばしました（ファイルは読んでいません）。")
+        elif result.status == "imported":
+            renamed = (
+                f"、{result.renamed_to.name} へ名前を変更"
+                if result.renamed_to
+                else "、名前の変更に失敗（取り込みは有効）"
+            )
+            kept = f"、DB の行を残した節 {', '.join(result.kept_existing)}" if result.kept_existing else ""
+            print(
+                f"  - {profile}: ファイルから {', '.join(result.from_file) or 'なし'}、"
+                f"既定値で {', '.join(result.defaulted) or 'なし'}{kept}{renamed}"
+            )
+            for message in result.warnings:
+                print(f"      警告: {message}")
+    return all_readable
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Web更新チェッカーの DB スキーマを最新へ移行する")
     parser.add_argument("--db", default=DEFAULT_DB_PATH, help=f"DB のパス（既定: {DEFAULT_DB_PATH}）")
@@ -126,7 +200,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--base-dir",
         default=".",
-        help="プロジェクトのルート。この下の users/<プロファイル>/cheacker_url.json を取り込む（既定: .）",
+        help="プロジェクトのルート。この下の users/<プロファイル>/ の cheacker_url.json と config.yaml を取り込む"
+        "（既定: .）",
     )
     args = parser.parse_args(argv)
     base_dir = Path(args.base_dir)
@@ -146,19 +221,29 @@ def main(argv: list[str] | None = None) -> int:
     _print_report(report)
 
     if args.dry_run:
-        readable = _preview_url_files(base_dir)
+        urls_readable = _preview_url_files(base_dir)
+        configs_readable = _preview_config_files(base_dir)
     else:
-        print("cheacker_url.json の取り込み:")
         try:
-            readable = _import_url_files(SQLiteStateStore(args.db), base_dir)
+            store = SQLiteStateStore(args.db)
+            print("cheacker_url.json の取り込み:")
+            urls_readable = _import_url_files(store, base_dir)
+            print("config.yaml の取り込み:")
+            configs_readable = _import_config_files(store, base_dir)
         except SchemaError as exc:
             print(f"エラー: {exc}", file=sys.stderr)
             return exc.exit_code
-    if not readable:
+    if not urls_readable:
         print(
             "読めない cheacker_url.json があります。直すか消すまで、そのプロファイルはスキャンできません。",
             file=sys.stderr,
         )
+    if not configs_readable:
+        print(
+            "読めない config.yaml があります。直すか消すまで、そのプロファイルはスキャンできません。",
+            file=sys.stderr,
+        )
+    if not (urls_readable and configs_readable):
         return UrlFileUnreadableError.exit_code
     return 0
 
