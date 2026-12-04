@@ -5,7 +5,7 @@ document_number: "WCM-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "draft"
-version: "0.14"
+version: "0.15"
 created_at: "2026-11-24"
 updated_at: "2026-12-04"
 author: "xzyozi"
@@ -67,12 +67,11 @@ WCM-BD-001 で定義した構成要素（C-001〜C-012）の内部制御を定�
 
 [ADR-004](../adr/ADR-004_web-ui-data-ownership-and-change-notification.md) と [ADR-005](../adr/ADR-005_db-schema-migration-and-compatibility.md) の決定のうち、本書の範囲に当たる変更を示す。2章以降は現行実装のままとし、各作業の実装と同時に該当する節を書き換えて、本節の行を消す。作業の番号（D-1〜D-8）は WCM-BD-001 §1.4 で定義する。間隔や時間切れなどの具体的な値は、各作業で実装とあわせて決める。
 
-ADR-004 2.2（認証なしの起動を認めない）は実装済みであり、3.12 と TR-031 に反映済みである。D-1（スキーマの版管理・互換の印・移行）も実装済みであり、3.11、3.12、6章、TR-036、TR-037 に反映した。D-2〜D-6 がスキーマを変えるときは、`MIGRATIONS` に版を1つ足し、WCM-DS-001 §11.4 に確認結果を書く。 D-2（監視 URL の正本の一本化、#115）も実装済みであり、3.1、3.2、3.11、3.12、6章、TR-038 に反映した。D-3（設定の SQLite 化）も実装済みであり、3.1、3.2、3.11、3.12、4.2、4.3、6章、TR-001、TR-039〜TR-042 に反映した。D-4 が使う DB 全体で1つの通し番号は、D-3 で足した。
+ADR-004 2.2（認証なしの起動を認めない）は実装済みであり、3.12 と TR-031 に反映済みである。D-1（スキーマの版管理・互換の印・移行）も実装済みであり、3.11、3.12、6章、TR-036、TR-037 に反映した。D-2〜D-6 がスキーマを変えるときは、`MIGRATIONS` に版を1つ足し、WCM-DS-001 §11.4 に確認結果を書く。 D-2（監視 URL の正本の一本化、#115）も実装済みであり、3.1、3.2、3.11、3.12、6章、TR-038 に反映した。D-3（設定の SQLite 化）も実装済みであり、3.1、3.2、3.11、3.12、4.2、4.3、6章、TR-001、TR-039〜TR-042 に反映した。D-4 が使う DB 全体で1つの通し番号は、D-3 で足した。D-5（スキャンのジョブ管理）も実装済みであり、3.1、3.2、3.11、3.12、4.3、5、6、7章（TR-029、TR-043〜TR-048）に反映した。画面からの取り消しの操作は、次の変更で足す（取り消しの API までを D-5 で実装した）。
 
 | 作業 | 本書で書き換える節           | 変更の内容                                                                                                                                                                                                                                                                                                                                                                                                                                         | 正本                     |
 | :--- | :--------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------- |
 | D-4  | 3.12、3.13、4.3、7           | SSE の通知の口を足す。REST と同じ `Authorization` ヘッダーで認証し、接続直後にすべての版番号と正本サーバーの起動 ID、以後は変わった版番号を送る。ping を送り、トークンの期限で接続を閉じる。REST の応答に、データと同じ読み取りのトランザクションで読んだ版番号を付ける。画面は版番号を比べて種類ごとに取り直し、起動 ID が変われば全部を取り直す。2秒ごとのジョブの取り直しをやめ、保存していない設定の節は上書きせずに知らせる                   | ADR-004 2.5              |
-| D-5  | 3.1、3.11、3.12、5、6、7     | ジョブは CLI が持つ。直接起動した CLI は自分で登録し、正本サーバーが起動した CLI はジョブを ID で引き継ぐ。生きていることを示す時刻を更新し、時間切れのジョブは条件付きの更新で `failed` にする。結果の書き込みとジョブの終了は、自分のジョブがまだ `running` であることを同じトランザクションで確かめてから行う。起動時の `fail_interrupted_jobs` をやめ、停止時は起動した CLI の終了を待ってから条件付きで `failed` にする。取り消しの操作を足す | ADR-004 2.6              |
 | D-6  | 1.3、3.11、3.12、3.13、7     | `relay_*` メソッド、`/api/relay-store/*`、`/relay` の中継、`?token=` による認証の例外、`/api/health` の `relay_enabled`、`create_app` の `relay_upstream_url` と `WCM_RELAY_UPSTREAM_URL`、`@wcm/relay-server`、`useControlSync`、`SyncStatusPill`、`@csu/*` への依存を削除する。ヘッダーの状態表示は D-4 の接続状態の部品に置き換える                                                                                                             | ADR-004 2.3              |
 | D-7  | 1.3、新しい節                | 管理用 CLI（URL の一覧・追加・削除、設定の表示・変更・共通の値に戻す、プロファイルの DB のデータの削除、ジョブの取り消し、移行、書き出しと取り込み直し）の機能 ID と契約を足す                                                                                                                                                                                                                                                                     | ADR-004 2.4、ADR-005 2.1 |
 
@@ -118,6 +117,8 @@ sequenceDiagram
     participant B as Chromium
     participant W as process_url_async
     participant N as NotificationManager
+    participant J as scan_jobs（SQLite）
+    participant H as 時刻の更新（別スレッド）
 
     U->>M: 起動（ユーザー名）
     M->>M: SQLiteStateStore を開き、config.yaml を一度だけ取り込む（読めなければ終了コード 81）
@@ -125,7 +126,10 @@ sequenceDiagram
     alt notification.type=email
         M->>US: mail.yaml を読込（必須）
     end
-    M->>M: 一時フォルダ削除
+    M->>M: 旧 cheacker_url.json を一度だけ取り込む（読めなければ終了コード 81）
+    M->>J: ジョブを確保（WCM_JOB_ID があれば引き継ぐ、なければ cli として登録。すでに実行中なら終了コード 82、引き継げなければ 83）
+    M->>H: 生きていることを示す時刻の更新を開始（30 秒ごと）
+    M->>M: 一時フォルダ作成
     M->>DM: URL状態を読込
     M->>B: 起動（1回）
     loop 各URL（セマフォで同時実行数を制限）
@@ -140,24 +144,44 @@ sequenceDiagram
     end
     M->>B: 終了
     M->>DM: 画像ファイル名を反映し save_data
+    M->>J: メールの直前に running を確認（running でなければ送らず終了コード 83）
     M->>N: 更新通知
+    M->>J: エラー通知の直前に running を確認
     M->>N: エラー通知
     M->>M: 一時フォルダ削除（finally）
+    M->>H: 更新を止める（finally）
+    M->>J: ジョブを終える（succeeded / failed。すでに終わっていれば何もしない）
 ```
 
 | 手順 | 内容                                                                                                                                                  | 失敗時                                                    |
 | :--- | :---------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------- |
 | 1    | `SQLiteStateStore`（環境変数 `WCM_DB_PATH`、無ければ `data/web_cheacker.db`）を開き（スキーマの版が古ければ終了コード 78）、プロファイルの `config.yaml` を一度だけ取り込む（読めなければ終了コード 81）。続けて `User` を生成する。`users/` 配下のディレクトリと必要ファイルを自動作成し、設定を節ごとに解決する（3.2）。`notification.type=email` の場合のみ `mail.yaml` を読み込む | メール通知有効時に `mail.yaml` が無い場合は例外で終了する |
-| 2    | `tempfile.mkdtemp(prefix="wcm_temp_")` で実行ごとに隔離された一時ディレクトリを生成する（設定値 `screenshot.temporary_dir` は参照・削除しない）       | -                                                         |
-| 3    | 旧 `cheacker_url.json` を一度だけ取り込み（読めなければ終了コード 81）、`DataManager` を生成して、各行の URL が空でないものにタスクを作る | - |
+| 2    | 旧 `cheacker_url.json` を一度だけ取り込み（読めなければ終了コード 81）、ジョブを確保する。環境変数 `WCM_JOB_ID` があれば `adopt_job` で引き継ぎ（引き継げなければ `JobNotOwnedError`、終了コード 83）、なければ `try_create_running_job(profile, "cli")` で登録する（すでに実行中なら `ScanAlreadyRunningError`、実行中のジョブの ID を表示して終了コード 82）。続けて、生きていることを示す時刻を `touch_job` で30秒ごとに更新するデーモンスレッド（`JobHeartbeat`）を始める | 終了コード 81、82、83 で終了する |
+| 3    | `tempfile.mkdtemp(prefix="wcm_temp_")` で実行ごとに隔離された一時ディレクトリを生成する（設定値 `screenshot.temporary_dir` は参照・削除しない）。`DataManager`（自分のジョブの ID を持つ）を生成して、各行の URL が空でないものにタスクを作る | - |
 | 4    | `scan.worker_threads`（既定2）個のセマフォで同時実行数を制限し、`asyncio.gather` で全完了を待つ                                                       | 個別失敗は 3.3 で隔離済み                                 |
-| 5    | `save_data` で保存し、`chk_diff` で差分URLを得る                                                                                                      | -                                                         |
+| 5    | `save_data` で保存し、`chk_diff` で差分URLを得る。保存は自分のジョブの ID を付けて行い、ジョブが `running` でなければ何も書かずに `JobLostError`（終了コード 83）になる | ジョブを失っていれば、保存・撮影・通知をせずに終了する |
 | 6    | 差分があり `screenshot.enabled` が真なら、メール用（`email_width`、既定500）と永続用（`permanent_width`、既定1920）の2回撮影する                      | 個別URLの失敗は `None` で返り、処理は続く                 |
 | 7    | ブラウザを閉じ、永続画像のファイル名を `image_filename` に反映して再保存する                                                                          | -                                                         |
-| 8    | 更新通知、エラーログ出力、エラー通知を行う                                                                                                            | 通知送信の例外は伝播する（データは保存済み）              |
+| 8    | 更新通知、エラーログ出力、エラー通知を行う。メールを送る直前（更新通知とエラー通知のそれぞれ）に、`is_job_running` でジョブが `running` か確かめ、そうでなければ送らずに `JobLostError`（終了コード 83）で終わる | 通知送信の例外は伝播する（データは保存済み） |
 | 9    | `finally` で一時フォルダを再度削除する                                                                                                                | -                                                         |
+| 10   | `finally` で、時刻の更新のスレッドを止め、ジョブを終える。成功は `succeeded`（`exit_code` 0、`summary` に `url_count`＝URL の一覧の件数。件数は CLI が数える）、例外は `failed`（`exit_code` 1、`error_message` に例外の種類）、`KeyboardInterrupt`・取り消しなどの中断は `failed`（`Scan interrupted.`）。条件付きの更新（`finish_job_if_running`）なので、すでに終わったジョブ（取り消し・時間切れ）は上書きせず、エラーにもしない | ジョブの記録の失敗は、元の例外と終了コードを隠さない（ログのみ） |
 
 注: 撮影の有効可否は `notification.type` を確認しない。永続画像の保存先は設定値ではなく `users/<名前>/data/images` 固定である。
+
+**ジョブの持ち主（ADR-004 2.6）**: ジョブはスキャンの CLI が持つ。
+
+- **生きていることを示す時刻**: `JobHeartbeat` は、イベントループとは別のデーモンスレッドで、`JOB_HEARTBEAT_INTERVAL_SECONDS`（既定30秒）ごとに `touch_job` を呼ぶ。処理が詰まっても更新が遅れない。DB が一時的に使えない（例外）だけでは、ジョブを失ったとはみなさず、次の周期で再試行する。
+- **ジョブを失ったとき**: `touch_job` が False を返したら、`lost` を立て、`loop.call_soon_threadsafe` でメインのタスクを取り消す。`main` は、取り消しを `JobLostError` に置き換え、スキャン結果の保存とメールの送信をせずに、終了コード 83 で終わる。取り消してから `JOB_LOST_EXIT_GRACE_SECONDS`（既定30秒）たってもプロセスが終わらないときは、`os._exit(83)` で強制的に終える（最後の手段。定数はテストで差し替える）。
+- **終了コード**: 定数は `src/storage/exit_codes.py` の1か所に置く。
+
+| 終了コード | 意味                                                                                       |
+| :--------- | :----------------------------------------------------------------------------------------- |
+| 78         | DB のスキーマの版が古い（移行のコマンドを案内する）                                        |
+| 79         | DB が互換でない・互換の印がない                                                            |
+| 80         | 移行のコマンドが、運用者の確認が必要な状態（未終了のジョブ）で止めた                       |
+| 81         | 取り込み元の `cheacker_url.json` または `config.yaml` を読めない                           |
+| 82         | 同じプロファイルのスキャンがすでに実行中（実行中のジョブの ID を表示する）                 |
+| 83         | ジョブを失った（取り消し・時間切れ）、または `WCM_JOB_ID` のジョブを引き継げなかった       |
 
 ### 3.2 設定と状態管理（F-002、F-003）
 
@@ -188,14 +212,14 @@ sequenceDiagram
 
 | 操作                         | 契約                                                                                                                                                                                                                                                                                                                                               |
 | :--------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 生成 | `DataManager(store, profile)`。`SQLiteStateStore.list_urls(profile)` で自分のプロファイルの URL を読み、`id`、`url`、`run_code`、`result_vl`、`updated_datetime`、`full_scan_datetime`、`css_selector_list`、`web_page_type`、`image_filename` の列を持つ表にする。URL が0件でも、これらの列を持つ空の表で開始する。null は空文字、`css_selector_list` がリストでなければ空リストにする。読み込み直後の複製を `before_df`（差分の比較用）と、前回の保存時の状態（変更行の判定用）に保持する |
+| 生成 | `DataManager(store, profile, job_id=None)`。`job_id` は、スキャンの CLI が持つジョブの ID（保存で使う）。`SQLiteStateStore.list_urls(profile)` で自分のプロファイルの URL を読み、`id`、`url`、`run_code`、`result_vl`、`updated_datetime`、`full_scan_datetime`、`css_selector_list`、`web_page_type`、`image_filename` の列を持つ表にする。URL が0件でも、これらの列を持つ空の表で開始する。null は空文字、`css_selector_list` がリストでなければ空リストにする。読み込み直後の複製を `before_df`（差分の比較用）と、前回の保存時の状態（変更行の判定用）に保持する |
 | `get_record_as_dict`         | 行を辞書で返す                                                                                                                                                                                                                                                                                                                                     |
 | `update_scan_result`         | `result_vl`（`links` のSHA-256）、`updated_datetime`、`css_selector_list`、`web_page_type` を更新し、URLが変わっていれば URL も更新する                                                                                                                                                                                                            |
 | `update_scan_metadata`       | ハッシュ未変化時に、`css_selector_list`、`web_page_type`、および変更された場合の URL のみを更新する（`result_vl` と `updated_datetime` は保持する）                                                                                                                                                                                                |
 | `update_full_scan_timestamp` | `full_scan_datetime` のみ現在時刻にする                                                                                                                                                                                                                                                                                                            |
 | `clear_scan_data`            | `css_selector_list` を空にし、`full_scan_datetime` を空にする（次回Fullスキャンを促す）。`result_vl` と `updated_datetime` は変更しない                                                                                                                                                                                                            |
 | `update_image_filename`      | URLが一致する行の `image_filename` に、パスを除いたファイル名を設定する                                                                                                                                                                                                                                                                            |
-| `save_data` | ロックを取り、読み込み時または前回の保存から、スキャン結果の項目（`url`、`result_vl`、`updated_datetime`、`full_scan_datetime`、`css_selector_list`、`web_page_type`、`image_filename`）が変わった行だけを集め、その行の `run_code` を現在時刻にして、`SQLiteStateStore.update_scan_results` で `id` ごとに書く（WCM-DS-001 §4、§11.3）。変わった行がなければ DB に触れない。書き込みに失敗したときは例外を送出し、保存の状態を進めないので、次の保存で再度書く |
+| `save_data` | ロックを取り、読み込み時または前回の保存から、スキャン結果の項目（`url`、`result_vl`、`updated_datetime`、`full_scan_datetime`、`css_selector_list`、`web_page_type`、`image_filename`）が変わった行だけを集め、その行の `run_code` を現在時刻にして、`SQLiteStateStore.update_scan_results` で `id` ごとに書く（WCM-DS-001 §4、§11.3）。`job_id` を持つときは、それを渡して、ジョブが `running` でなければ何も書かずに `JobLostError` にする。変わった行がなければ DB に触れない。書き込みに失敗したときは例外を送出し、保存の状態を進めないので、次の保存で再度書く |
 | `chk_diff`                   | `result_vl` が `before_df` と異なる行のURLを返す。初回（`result_vl` が空）のURLは、ハッシュが設定されるため差分として扱う                                                                                                                                                                                                                          |
 
 注: `update_record_from_dom_tree` は `update_scan_result` とほぼ同じ内容を持つが、互換・単体テスト維持のため保持しており、現行の本流からは呼ばれない。同様に、`web-cheackerV3.py` のローカルの `save_json`、`get_last_modified`、`remove_encoded_chars`、`CSV_COLUMN` と各種パス定数も補助・互換定義として保持し、本流からは呼ばれない。
@@ -390,12 +414,12 @@ flowchart TD
 - **URL検証 `validate_http_url(url)`**:
   - 文字列型・前後空白除去後の非空・制御文字（`[\x00-\x1f\x7f]`）不使用・`http`/`https` スキーム・有効な `netloc` を検証する。不正時は `InvalidUrlError`（`ValueError` サブクラス）を送出する。
 - **`SQLiteStateStore(db_path)`**:
-  - 接続時は `timeout=5.0`、`isolation_level=None`、`PRAGMA foreign_keys=ON`、`PRAGMA busy_timeout=5000` を設定し、初期化時に `ensure_database`（下の「スキーマの版管理と移行」）を呼ぶ。表は、版を確認してから、新しい DB のときだけ作る。スキーマ詳細は WCM-DS-001 §11 を正本とする。
+  - 接続時は `timeout=5.0`、`isolation_level=None`、`PRAGMA foreign_keys=ON`、`PRAGMA busy_timeout=5000` を設定し、初期化時に `ensure_database`（下の「スキーマの版管理と移行」）を呼ぶ。表は、版を確認してから、新しい DB のときだけ作る。スキーマ詳細は WCM-DS-001 §11 を正本とする。省略可能な引数 `clock`（現在時刻を UTC で返す関数）は、ジョブの時刻に使う。テストで固定の時刻を入れるためのもので、実時間の `sleep` に頼らずに時間切れを確かめられる。ジョブの時刻は、文字列の比較が時刻の順になるよう、マイクロ秒を常に付けた ISO 8601 UTC（`...%S.%fZ`）で書く。生きていることを示す時刻の更新間隔 `JOB_HEARTBEAT_INTERVAL_SECONDS`（30 秒）と、時間切れ `JOB_TTL_SECONDS`（180 秒）は、モジュールの定数で、呼び出しのたびに読む（テストで差し替える）。
 
 | メソッド / 操作                                                                                                                                                                                       | 契約・制御内容                                                                                                                                                                                                                                                                       | 例外・境界挙動                                                                         |
 | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------- |
 | `import_url_file_once(profile, json_path)` | 旧 `cheacker_url.json` を、プロファイルごとに一度だけ取り込む。`url_imports` に記録があれば読まない（`already_imported`）。ファイルが無ければ何も記録しない（`no_file`）。ファイルを読み、`BEGIN IMMEDIATE` の中で記録を確かめ直してから、DB にない URL を足し、同じ URL は `run_code` が新しい側の内容を残し、`url_imports` に記録する。コミットのあと、ファイルの名前に `.imported`（あれば `.imported.1` から連番）を付ける。結果は `UrlImportResult`（追加・更新・DB を残した・無視した件数、変更後の名前） | 読めないファイルは `UrlFileUnreadableError`（終了コード 81）。ファイルも DB も変えない。名前の変更に失敗しても取り込みは有効（警告ログ） |
-| `update_scan_results(profile, updates)` | スキャン結果の項目を、`updates` の各要素の `id`（と `profile`）の行だけ、`BEGIN IMMEDIATE` の中で更新する。更新できる項目は `run_code`、`result_vl`、`updated_datetime`、`full_scan_datetime`、`css_selector_list`、`web_page_type`、`image_filename`、`url`。更新した行数を返す。すでに削除された行は何も更新せず、追加された行には触れない（#115） | `url` の変更先がすでに別の行にある場合は、`url` の変更だけをやめて他の項目を書く（警告ログ）。不正な `url` は変更を無視する。失敗したときは ROLLBACK |
+| `update_scan_results(profile, updates, job_id=None)` | スキャン結果の項目を、`updates` の各要素の `id`（と `profile`）の行だけ、`BEGIN IMMEDIATE` の中で更新する。更新できる項目は `run_code`、`result_vl`、`updated_datetime`、`full_scan_datetime`、`css_selector_list`、`web_page_type`、`image_filename`、`url`。更新した行数を返す。すでに削除された行は何も更新せず、追加された行には触れない（#115）。`job_id` を渡したときは、同じ `BEGIN IMMEDIATE` の中で、そのジョブが `running` であることを確かめてから書く（`updates` が空でも確かめる）。`job_id` を渡さない呼び出しは、確かめない | `job_id` のジョブが `running` でなければ、何も書かずに `JobLostError`（終了コード 83）。`url` の変更先がすでに別の行にある場合は、`url` の変更だけをやめて他の項目を書く（警告ログ）。不正な `url` は変更を無視する。失敗したときは ROLLBACK |
 | `get_profile_config(profile, common_config_path)` | 節ごとに、`profile_config` の行の値（NULL でなければ。出どころ `profile`）、`common_config_path`（毎回読む）のその節（`common`）、空（`default`）を選び、`ProfileConfig` を返す。各節は値・出どころ・版番号（行が無ければ None）を持つ。全体の出どころは、どれかの節が `profile` なら `profile`、そうでなく `common` の節があれば `common`、無ければ `default`。`config` は出どころが `default` でない節の「節 → 項目」 | 共通の設定が読めない・辞書でないときは、空として扱う（警告ログ）。不正なプロファイル名は `InvalidProfileError` |
 | `save_profile_config(profile, changes, common_config_path)` | `changes` は `{節: ConfigSectionChange(revision, value)}`。値を一元定義で検査してから、1つの `BEGIN IMMEDIATE` の中で、全節の版番号を今の行（無ければ None）と比べ、すべて一致したら、節ごとに `revision_sequence` を1つ進めた番号で行を書く（`value` が None なら、行を消さずに NULL にする）。保存後の `ProfileConfig` を返す | 1つでも違えば何も書かずに `ConfigRevisionConflictError(conflicts)`（衝突した節の今の値・出どころ・版番号）。検査の失敗・許可していない節・空の `changes` は `ConfigValidationError` |
 | `replace_changed_sections(profile, config, common_config_path)` | 非推奨（互換の PUT 用。画面側の次の変更で削除する）。廃止した項目を取り除き、値を検査したうえで、`BEGIN IMMEDIATE` の中で各節を今効いている値と比べ、違う節だけを版番号を確かめずに書く | 検査の失敗は `ConfigValidationError` |
@@ -403,9 +427,14 @@ flowchart TD
 | `list_urls(profile)`                                                                                                                                                                                  | 対象プロファイルの監視 URL を `id ASC` で正規化済み辞書リストとして返す                                                                                                                                                                                                              | `css_selector_list` は JSON 文字列から `list[str]` へ復号                              |
 | `add_url(profile, url)`                                                                                                                                                                               | `validate_http_url` 検証後に `urls` へ挿入し、作成レコードを返す                                                                                                                                                                                                                     | 重複（`UNIQUE(profile, url)` 違反）時は `DuplicateUrlError`                            |
 | `delete_url(profile, url)`                                                                                                                                                                            | 対象プロファイル・URL の行を削除し、削除有無（真偽）を返す                                                                                                                                                                                                                           | -                                                                                      |
-| `try_create_running_job(profile, trigger_source="web")`                                                                                                                                               | `BEGIN IMMEDIATE` 内で `status IN ('queued', 'running')` の存在を確認し、無ければ UUID v4 を採番して `status='running'` の行を挿入する                                                                                                                                               | 既に実行中ジョブがあれば `ScanAlreadyRunningError(job_id)` を送出                      |
-| `fail_interrupted_jobs(reason=...)`                                                                                                                                                                   | 起動時リカバリとして `status IN ('queued', 'running')` の全ジョブを `status='failed'`、`finished_at=現在時刻`、`error_message=reason` へ更新し更新件数を返す                                                                                                                         | -                                                                                      |
-| `finish_job(job_id, status, exit_code=None, error_message="", summary=None)`                                                                                                                          | `status`（`succeeded` / `failed` のみ許可）と終了時刻・終了コード・エラー・`summary_json` を確定する                                                                                                                                                                                 | 不正な `status` は `ValueError`                                                        |
+| `try_create_running_job(profile, trigger_source="web")` | 同じ `BEGIN IMMEDIATE` の中で、まずこのプロファイルの時間切れのジョブ（未終了で、`COALESCE(heartbeat_at, started_at)` が `JOB_TTL_SECONDS` より古い）を、条件付きの `UPDATE` で `failed`（`error_message` に時間切れ）にする。そのあとで、未終了（`queued` / `running`）のジョブの有無を確かめ、無ければ UUID v4 を採番して、`status='running'`、`heartbeat_at` を現在時刻にした行を挿入する。`trigger_source` は `web`（正本サーバー）と `cli`（CLI の直接起動） | 既に未終了のジョブがあれば `ScanAlreadyRunningError(job_id)`（`exit_code` 82）。部分一意インデックスが、この検査を通さない `INSERT` も拒む |
+| `adopt_job(job_id, profile)` | 正本サーバーが登録したジョブを、CLI が引き継ぐ。ジョブが存在し、プロファイルが一致し、`running` のときだけ、`heartbeat_at` を更新して、そのジョブを返す | それ以外は `JobNotOwnedError(job_id, reason)`（`exit_code` 83）。ジョブは変えない |
+| `touch_job(job_id)` | `status = 'running'` のときだけ `heartbeat_at` を現在時刻にする条件付きの `UPDATE`。更新できたら True | 更新できなければ False（ジョブを失った。存在しない・終了している） |
+| `fail_stale_jobs(ttl_seconds=None, reason=...)` | 全プロファイルの時間切れの未終了のジョブを、`status` が未終了で `COALESCE(heartbeat_at, started_at)` が古いことを同じ `UPDATE` の `WHERE` で確かめて、`failed` にする。更新した件数を返す（`ttl_seconds` の省略時は `JOB_TTL_SECONDS`）。確かめと更新の間に更新されたジョブは対象にならない | - |
+| `cancel_job(job_id, reason=...)` | 未終了のジョブだけを、条件付きの `UPDATE` で `failed`（`error_message` に理由）にする。更新できたら True。持ち主の CLI は、次の `touch_job` が False を返して気づく | 存在しない・すでに終了していれば False（何も変えない） |
+| `is_job_running(job_id)` | ジョブが `running` か（メールの直前の確認に使う） | 存在しなければ False |
+| `finish_job_if_running(job_id, status, exit_code=None, error_message="", summary=None)` | `status`（`succeeded` / `failed` のみ許可）と終了時刻・終了コード・エラー・`summary_json` を、未終了のジョブにだけ、条件付きの `UPDATE` で確定する。更新したら True。すでに終わっているジョブ（`failed` にされた、取り消された）は上書きせず False | 不正な `status` は `ValueError` |
+| `finish_job(job_id, status, exit_code=None, error_message="", summary=None)` | `finish_job_if_running` を呼び、今のジョブ（辞書）を返す薄い入口。更新したかどうかは返さない（知りたいときは `finish_job_if_running`）。すでに終わっているジョブは、上書きせずにそのまま返す | 不正な `status` は `ValueError`。ジョブが無ければ `None` |
 | `get_job(job_id)` / `list_jobs(profile=None, limit=20)`                                                                                                                                               | 単一ジョブ取得、または `started_at DESC` での履歴一覧取得（`limit` は `1..100` にクランプ）                                                                                                                                                                                          | `get_job` は未存在時 `None`                                                            |
 | `relay_*` 群（`relay_create_room` / `relay_get_room` / `relay_get_control_response` / `relay_commit_control` / `relay_append_events` / `relay_list_expired_lease_rooms` / `relay_next_lease_expiry`） | `@csu/relay` の `RelayStorePort` 契約に対応し、`BEGIN IMMEDIATE` 内でルーム状態 CAS（`expectedControlSeq`・`expectedHolderId`・`expectedLeaseExpiresAt`）、冪等応答キャッシュ保持/期限削除、`(target_id, event_id)` 重複排除付きイベント追記、期限切れリース一覧・次回期限取得を実行 | 非文字列・空文字・NUL 文字を含む `roomId` / `tenantId` / `requestId` 等は `ValueError` |
 
@@ -433,13 +462,13 @@ flowchart TD
 1. WAL にする（ドライランでは DB のファイルを変えないため行わない）。
 2. `BEGIN IMMEDIATE`。
 3. 状態を判定する。移行が不要なら `ROLLBACK` して `up_to_date` を返す。開けない状態なら `SchemaIncompatibleError`。
-4. 版 0 の DB の未終了（`queued` / `running`）のジョブを数える。前の版の記録には、生きていることを示す時刻がなく、動いているかを判定できないためである。1件以上あり、`confirm_fail_running_jobs` がなければ、`MigrationBlockedError`（終了コード 80）で止まる（ドライランは止まらず、`blocked` に記録する）。
+4. 未終了（`queued` / `running`）のジョブで、運用者の確認が要る場合を調べる。版 0 の DB は、未終了のジョブすべて（前の版の記録には、生きていることを示す時刻がなく、動いているかを判定できないため）。版 1〜3 の DB は、同じプロファイルに未終了のジョブが2件以上ある分（版 4 の部分一意インデックスを作れないため）。1件以上あり、`confirm_fail_running_jobs` がなければ、`MigrationBlockedError`（終了コード 80、重なりの場合は `duplicate=True` で、メッセージが変わる）で止まる。ドライランは止まらず、`blocked` に記録し、流す予定の移行の一覧だけを示す（重なったまま流すと、インデックスを作れずに失敗するため、実際には流さない）。
 5. 空でない DB は、別の接続から `Connection.backup` でバックアップを取る（ドライランと新しい DB は取らない）。書き込みのロックを取ったあとなので、バックアップと移行の間に書き込みは入らない。
-6. 確認フラグがあれば、未終了のジョブを `failed` にする。
+6. 確認フラグがあれば、4. の対象を `failed` にする。版 0 の DB は未終了のすべて、版 1〜3 の DB の重なりは、プロファイルごとに最も新しい1件（開始が同じなら ID が大きい方）を残した、古い分。
 7. 移行を `executescript` を使わず1文ずつ流し、`user_version` と互換の印（上げるだけで、下げない）を書く。
 8. ドライランは `ROLLBACK`、それ以外は `COMMIT`。途中で失敗したときは `ROLLBACK` して DB は移行前のまま残る。
 
-`MigrationReport` は、移行前後の版、新しく作ったか、移行が不要か、流した移行の説明、未終了のジョブ、`failed` にした件数、互換の印、バックアップのパスを持つ。
+`MigrationReport` は、移行前後の版、新しく作ったか、移行が不要か、流した移行の説明、未終了のジョブ（`running_jobs`）とその種類（`running_jobs_kind`: `all` は版 0 の未終了のすべて、`duplicate` は同じプロファイルで重なっている分）、`failed` にした件数、互換の印、バックアップのパスを持つ。
 
 **移行のコマンド（`python -m storage.migrate_cli`）**: `--db`（既定 `data/web_cheacker.db`）、`--dry-run`、`--confirm-fail-running-jobs`、`--base-dir`（既定 `.`）を受け付ける。移行のあと、`--base-dir` 配下の `users/*/cheacker_url.json` と `users/*/config.yaml`（共通の `users/config.yaml` と、不正なプロファイル名のディレクトリは除く）を、プロファイルごとに一度だけ取り込む（ドライランは、予定を表示するだけ）。成功は終了コード 0、DB がなければ 1、`SchemaError` はその `exit_code`（78、79、80）、読めない取り込み元ファイルがあれば 81 で終わる。管理用 CLI（ADR-004 の D-7）を作るときは、この処理を呼ぶ。
 
@@ -457,12 +486,12 @@ flowchart TD
 
 ### 3.12 Web APIサーバー・ジョブ実行・静的配信（F-016、`src/web_api/server.py`）
 
-**契約**: `create_app(base_dir=".", db_path=None, auth_config=None, scan_runner=None, static_dir=None, login_max_attempts=5, login_fail_delay=0.5, relay_upstream_url=None, base_path=None)` は `aiohttp.web.Application` を構築して返す（`relay_upstream_url` 省略時は環境変数 `WCM_RELAY_UPSTREAM_URL`、`base_path` 省略時は `WCM_BASE_PATH` を参照）。CLI エントリポイント `main(argv=None)` は `--host`（既定 `127.0.0.1`）、`--port`（既定 `8080`）、`--base-dir`（既定 `.`）、`--base-path`、`--relay-upstream-url` を受け付ける。
+**契約**: `create_app(base_dir=".", db_path=None, auth_config=None, scan_runner=None, static_dir=None, login_max_attempts=5, login_fail_delay=0.5, relay_upstream_url=None, base_path=None)` は `aiohttp.web.Application` を構築して返す（`relay_upstream_url` 省略時は環境変数 `WCM_RELAY_UPSTREAM_URL`、`base_path` 省略時は `WCM_BASE_PATH` を参照）。`scan_runner` は `async (profile, job_id) -> int`（スキャンの CLI の終了コードを返す）で、省略時は、CLI をサブプロセスとして起動する既定の実装を使う。CLI エントリポイント `main(argv=None)` は `--host`（既定 `127.0.0.1`）、`--port`（既定 `8080`）、`--base-dir`（既定 `.`）、`--base-path`、`--relay-upstream-url` を受け付ける。
 
 #### 起動検証・ミドルウェア・レート制限・I/O退避
 
 1. **フェイルクローズ起動チェック**: `not resolved_auth.is_configured` の場合、`create_app` は常に `ValueError` を送出して起動を拒否する（無認証モードは無効）。
-2. **起動時ジョブリカバリとシャットダウン制御**: `create_app` 内で `SQLiteStateStore` 初期化直後に `fail_interrupted_jobs()` を呼び出し、前回異常終了等で `queued` / `running` のまま残ったジョブを `failed` へ確定させる。`on_shutdown` では `_BackgroundTasks.cancel_all()` により実行中バックグラウンドスキャンタスクをキャンセルし完了を待機する。
+2. **起動時のジョブと、シャットダウン制御**: 起動時に、未終了の `scan_jobs` をまとめて `failed` にはしない（持ち主のスキャンの CLI が動いている場合があるため）。止まったジョブは、生きていることを示す時刻の時間切れで `failed` になる（ジョブの登録、ジョブの一覧・取得）。`on_shutdown` では `_BackgroundTasks.cancel_all()` により実行中バックグラウンドスキャンタスクをキャンセルし、完了を待機する。キャンセルされた `_execute_scan_job` は、起動した CLI を終わらせ、ジョブがまだ未終了のときだけ `failed` にする（下の「スキャンジョブ実行ライフサイクル」）。
 3. **スキーマの版の確認**: `create_app` の `SQLiteStateStore` の生成で、DB のスキーマの版を確認する（3.11）。古い DB や互換でない DB では `SchemaError` を送出し、`main` が移行のコマンドを案内して、その `exit_code`（78、79）で終了する。
 4. **認証ミドルウェア（`_auth_middleware`）**:
    - 公開ルート（`GET /api/health`、`POST /api/auth/login`）および `/api`・`/relay` プレフィックス以外のパス（SPA 静的配信）はトークン検証をスキップする。
@@ -483,28 +512,35 @@ sequenceDiagram
     participant C as Web UI / Client
     participant API as Web API / _handle_start_scan
     participant DB as SQLiteStateStore
-    participant Sub as web-cheackerV3.py
+    participant Sub as web-cheackerV3.py（ジョブの持ち主）
 
     C->>API: POST /api/profiles/profile/scans
-    API->>DB: import_url_file_once・import_config_file_once（読めなければ 409 url_file_unreadable / config_file_unreadable）+ try_create_running_job
+    API->>DB: import_url_file_once・import_config_file_once（読めなければ 409 url_file_unreadable / config_file_unreadable）+ try_create_running_job（時間切れのジョブを先に failed にする）
     alt 実行中ジョブあり
         DB-->>API: ScanAlreadyRunningError
         API-->>C: 409 scan_already_running
     else 開始可能
-        DB-->>API: job（status=running）
+        DB-->>API: job（status=running、trigger_source=web、heartbeat_at）
         API->>API: create_task（_execute_scan_job）& track
         API-->>C: 202 Accepted（job）
-        API->>Sub: subprocess_exec（sys.executable, web-cheackerV3.py, profile、環境変数 WCM_DB_PATH）`n        Sub->>DB: スキャン結果を URL の行ごとに更新（update_scan_results）
-        alt exit_code == 0
-            Sub-->>API: 正常終了（0）
-            API->>DB: list_urls（件数）-> finish_job（succeeded）
-        else exit_code != 0 / 例外 / CancelledError
-            Sub-->>API: 非0終了または中断
-            API->>DB: finish_job（failed）
+        API->>Sub: subprocess_exec（sys.executable, web-cheackerV3.py, profile、環境変数 WCM_DB_PATH・WCM_JOB_ID）
+        Sub->>DB: adopt_job（heartbeat_at を更新）
+        loop 30 秒ごと（別スレッド）
+            Sub->>DB: touch_job（False ならジョブを失った）
         end
+        Sub->>DB: update_scan_results（job_id 付き。running を確かめて URL の行ごとに更新）
+        Sub->>DB: finish_job_if_running（succeeded / failed）
+        Sub-->>API: 終了コード
+        API->>DB: まだ未終了のときだけ finish_job_if_running（failed）
     end
 ```
 
+- **ジョブの持ち主は CLI**: 成功・失敗・件数（`summary.url_count`）は CLI が記録する。`_execute_scan_job` は、件数を数えず、CLI が自分で終えたジョブを書き換えない。
+- **runner の呼び出し**: `scan_runner(profile, job_id)`。既定の実装は、環境変数 `WCM_JOB_ID` に `job_id`、`WCM_DB_PATH` にサーバーの DB のパスを入れて CLI を起動する（引数は、これまでどおりプロファイル名だけ）。
+- **runner のあとの処理**: runner が終わったあと、ジョブがまだ未終了のとき（CLI が自分で終えられなかった）だけ、条件付きの更新（`finish_job_if_running`）で `failed` にする。終了コードが 0 以外なら `Scan process exited with code N.`（`exit_code` に N）、0 なのにまだ未終了なら `Scan process exited without finishing the job.`。runner の例外は `Unexpected error (<例外の種類>).`。
+- **サーバーの停止（`CancelledError`）**: 既定の runner は、`CancelledError` を受けたら、CLI に `terminate()` し、`RUNNER_TERMINATE_WAIT_SECONDS`（既定10秒）待って、終わらなければ `kill()` してから、`CancelledError` を再送出する。そのあと `_execute_scan_job` が、ジョブがまだ未終了なら、条件付きで `failed`（`Scan job cancelled during server shutdown.`）にする。Windows の `terminate` は強制終了で、CLI の `finally` は動かない（ジョブはこの条件付きの更新で片づく。未保存のスキャン結果は失われるが、保存済みのデータは残る）。実際のプロセスでの停止の挙動は、Windows でのテスト（CLI の代わりのスクリプトを `terminate` する）で確かめたのみで、実ブラウザでのスキャン中の停止は確かめていない。
+- **時間切れの処理**: ジョブの一覧（`GET /api/profiles/{profile}/scans`）と取得（`GET /api/scans/{job_id}`）は、返す前に `fail_stale_jobs`（`to_thread`）で、全プロファイルの時間切れのジョブを `failed` にする。止まったジョブが `running` のまま画面に出ない。
+- **取り消し（`POST /api/scans/{job_id}/cancel`）**: `cancel_job` を呼ぶだけで、持ち主の CLI の終了は待たない。成功は `200 {job}`、ジョブが無ければ `404 job_not_found`、すでに終わっていれば `409 job_not_cancellable`。持ち主の CLI は、次の時刻の更新（最大30秒後）で気づき、結果を保存せず、メールを送らずに、終了コード 83 で終わる。画面からの取り消しの操作は、次の変更で足す。
 - ジョブ登録後のタスク開始等で失敗した場合は、`except Exception` で直ちに `finish_job(status="failed")` を呼び、`running` 状態で取り残されるのを防ぐ。
 
 #### 設定の取得・保存（`_handle_get_config` / `_handle_patch_config` / `_handle_put_config`）
@@ -534,9 +570,10 @@ sequenceDiagram
 | `PATCH /api/profiles/{profile}/config` | 必須 | JSON `{sections: {節: {revision, value}}}` | `200 {profile, source, config, sections}` | `400`, `401`, `404`, `409` | 変えた節だけを、版番号を確かめて保存する（1つでも違えば何も保存せず 409 `revision_conflict`）。`value` の null は共通の設定に戻す |
 | `PUT /api/profiles/{profile}/config`（非推奨） | 必須 | JSON `{config}`（または直下オブジェクト） | `200 {profile, source, config, sections}` | `400`, `401`, `404` | 互換用。今効いている値と違う節だけを、版番号を確かめずに DB へ保存する。画面側の次の変更で削除する |
 | `GET /api/profiles/{profile}/images/{filename}`                                                                                                                       |                           必須                           | パス `profile`, `filename`                 | `200`（画像バイナリ）                                | `400`, `401`, `404`        | `users/<profile>/data/images/<filename>` 配信                          |
-| `GET /api/profiles/{profile}/scans`                                                                                                                                   |                           必須                           | パス `profile`                             | `200 {profile, jobs}`                                | `401`, `404`               | プロファイル別スキャンジョブ履歴一覧（最大20件、降順）                 |
-| `POST /api/profiles/{profile}/scans`                                                                                                                                  |                           必須                           | パス `profile`                             | `202 {job}`                                          | `401`, `404`, `409`, `500` | 旧ファイル（`cheacker_url.json`、`config.yaml`）の取り込み確認（読めなければ 409 `url_file_unreadable` / `config_file_unreadable`）・二重起動排他・非同期スキャン起動（スキャンの CLI が DB へ直接書く）                            |
-| `GET /api/scans/{job_id}`                                                                                                                                             |                           必須                           | パス `job_id`                              | `200 {job}`                                          | `401`, `404`               | 単一スキャンジョブ状態取得                                             |
+| `GET /api/profiles/{profile}/scans` | 必須 | パス `profile` | `200 {profile, jobs}` | `401`, `404` | プロファイル別スキャンジョブ履歴一覧（最大20件、降順）。返す前に、時間切れのジョブを `failed` にする |
+| `POST /api/profiles/{profile}/scans` | 必須 | パス `profile` | `202 {job}` | `401`, `404`, `409`, `500` | 旧ファイル（`cheacker_url.json`、`config.yaml`）の取り込み確認（読めなければ 409 `url_file_unreadable` / `config_file_unreadable`）・二重起動排他（時間切れのジョブは先に `failed` にする）・非同期スキャン起動（登録したジョブを CLI が引き継ぎ、スキャン結果を DB へ直接書く） |
+| `GET /api/scans/{job_id}` | 必須 | パス `job_id` | `200 {job}` | `401`, `404` | 単一スキャンジョブ状態取得。返す前に、時間切れのジョブを `failed` にする |
+| `POST /api/scans/{job_id}/cancel` | 必須 | パス `job_id` | `200 {job}` | `401`, `404 job_not_found`, `409 job_not_cancellable` | 未終了のジョブを `failed` にする（DB の更新だけ。持ち主の CLI は次の時刻の更新で気づいて終わる） |
 | `GET /api/logs`                                                                                                                                                       |                           必須                           | なし                                       | `200 {logs}`                                         | `401`                      | `log/*.log` メタ情報一覧（最新 50 件）                                 |
 | `GET /api/logs/{filename}`                                                                                                                                            |                           必須                           | パス `filename`, クエリ `tail`（既定 200） | `200 {name, lines, total_lines}`                     | `400`, `401`, `404`        | ログ末尾行（1〜2000 行）と総行数を返却                                 |
 | `POST /api/relay-store/*`（7ルート: `rooms/create`, `rooms/get`, `control-responses/get`, `control/commit`, `events/append`, `leases/expired`, `leases/next-expiry`） |                           必須                           | JSON ペイロード（`room`・CAS入力等）       | `200` JSON（各ストア操作結果）                       | `400`, `401`               | `@wcm/relay-server` の `HttpRelayStore` 向け SQLite 永続化ブリッジ     |
@@ -594,7 +631,7 @@ sequenceDiagram
 | DTO名                                           | 主なフィールド                                                                                                                                                                        | 備考                                                      |
 | :---------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :-------------------------------------------------------- |
 | URLレコード（`WatchedUrlRecord`）               | `id`, `profile`, `url`, `run_code`, `result_vl`, `updated_datetime`, `full_scan_datetime`, `css_selector_list`（文字列配列）, `web_page_type`, `image_filename`, `created_at`         | DB の `css_selector_list` JSON 文字列を配列へ復号して返却 |
-| スキャンジョブ（`OpsJob`）                      | `id`（UUID v4）, `profile`, `status`（`queued` / `running` / `succeeded` / `failed`）, `trigger_source`, `started_at`, `finished_at`, `exit_code`, `error_message`, `summary`（辞書） | `summary_json` を辞書へ復号して返却                       |
+| スキャンジョブ（`OpsJob`） | `id`（UUID v4）, `profile`, `status`（`queued` / `running` / `succeeded` / `failed`）, `trigger_source`（`web` / `cli`）, `started_at`, `heartbeat_at`（NULL を許す）, `finished_at`, `exit_code`, `error_message`, `summary`（辞書） | `summary_json` を辞書へ復号して返却 |
 | プロファイル設定応答（`ProfileConfigResponse`） | `profile`, `source`（`profile` / `common` / `default`）, `config`（辞書）, `sections`（`{節: {source, revision}}`） | `mail.yaml` の項目は一切含まない。PATCH の衝突（409）は `error: "revision_conflict"`, `profile`, `sections`（`{節: {value, source, revision}}`） |
 | 設定の保存要求（PATCH の本文） | `sections`（`{節: {revision: 整数または null, value: 辞書または null}}`） | `revision` は表示中の版番号（行が無ければ null）。`value` の null は共通の設定に戻す |
 | ログ末尾応答（`LogTailResponse`）               | `name`, `lines`（文字列配列）, `total_lines`（整数）                                                                                                                                  | `tail` パラメータ範囲は `1..2000`                         |
@@ -619,15 +656,17 @@ stateDiagram-v2
 
 「未取得」は、セレクタ一覧と `full_scan_datetime` が空の状態であり、`result_vl` は直前の値を保持する。「Full再実施」からのFull成功やQuick成功でハッシュが変わらなかった場合も、セレクタ一覧・種別・URLは最新の抽出結果へ更新される（3.3 規則5）。
 
-Web API 経由で起動するスキャンジョブ（`scan_jobs`）の状態は次のように遷移する。なおスキーマ上 `queued` も実行中判定（`status IN ('queued', 'running')`）の対象として排他および起動時リカバリに含まれるが、現行の `try_create_running_job` は直接 `running` で作成する。
+スキャンジョブ（`scan_jobs`）の状態は次のように遷移する。ジョブはスキャンの CLI が持つ。直接起動した CLI は自分で `running` として登録し、Web API から起動したスキャンは、サーバーが `running` として登録して CLI が引き継ぐ。スキーマ上 `queued` も未終了の判定（`status IN ('queued', 'running')`）の対象だが、現行の `try_create_running_job` は直接 `running` で作成する。
 
 ```mermaid
 stateDiagram-v2
-    [*] --> running: POST /api/profiles/profile/scans（排他取得成功）
-    running --> succeeded: サブプロセス終了コード 0 かつ DB同期完了
-    running --> failed: 終了コード非0 / 起動準備失敗 / 例外
-    running --> failed: シャットダウン時 CancelledError
-    running --> failed: サーバー起動時 fail_interrupted_jobs
+    [*] --> running: try_create_running_job（Web API の POST /api/profiles/profile/scans、または CLI の直接起動）
+    running --> succeeded: CLI が正常に終了（finish_job_if_running）
+    running --> failed: CLI が例外・中断で終了（finish_job_if_running）
+    running --> failed: CLI が終えずに終了（サーバーが条件付きで failed）
+    running --> failed: サーバーの停止（CancelledError、サーバーが条件付きで failed）
+    running --> failed: 時間切れ（180 秒更新なし。登録時と一覧・取得の前に fail_stale_jobs）
+    running --> failed: 取り消し（POST /api/scans/job_id/cancel）
     succeeded --> [*]
     failed --> [*]
 ```
@@ -653,16 +692,20 @@ stateDiagram-v2
 | 旧 `cheacker_url.json` が読めない | `import_url_file_once` | `UrlFileUnreadableError`。ファイルも DB も変えない。CLI は終了コード 81 で終了し、Web のスキャン開始は `409 url_file_unreadable`（ファイルのパスは応答に含めない）。一覧・追加・削除は警告ログにとどめて使える | コンソール、HTTP 応答 |
 | DB のスキーマの版が古い                    | `ensure_database`（`SQLiteStateStore`）        | `SchemaMigrationRequiredError`。DB は変えず、移行のコマンドを案内して終了コード 78 で終了 | コンソール                       |
 | DB が互換でない・互換の印がない            | `ensure_database` / `migrate_database`         | `SchemaIncompatibleError`。終了コード 79。バックアップを戻すか新しい版を使うよう案内      | コンソール                       |
-| 移行の前に未終了のスキャンジョブがある     | `migrate_database`                             | `MigrationBlockedError`。DB・バックアップは変えず、終了コード 80。確認フラグで再実行      | コンソール                       |
+| 移行の前に、運用者の確認が要る未終了のスキャンジョブがある（版 0 の DB の未終了のすべて、版 1〜3 の DB の同じプロファイルで重なっている分） | `migrate_database` | `MigrationBlockedError`。DB・バックアップは変えず、終了コード 80。確認フラグで再実行（重なりは、プロファイルごとに最も新しい1件を残して `failed`） | コンソール |
 | 未認証・無効トークンアクセス               | `_auth_middleware`                             | `401 unauthorized` 返却                                                                   | HTTP 応答、UI ログイン画面遷移   |
 | ログイン失敗連続（レート制限超過）         | `_LoginRateLimiter`                            | 失敗時は遅延後に `401`、上限超過時は `429 Retry-After` 返却                               | HTTP 応答、UI エラー表示         |
-| 同一プロファイルのスキャン二重起動         | `try_create_running_job`                       | `ScanAlreadyRunningError` を捕捉し `409 scan_already_running` 返却                        | HTTP 応答、UI 競合メッセージ     |
+| 同一プロファイルのスキャン二重起動 | `try_create_running_job` | `ScanAlreadyRunningError`。Web は `409 scan_already_running`（ジョブの ID を含む）、CLI は実行中のジョブの ID を表示して終了コード 82。時間切れのジョブは、先に `failed` にして引き継ぐ | HTTP 応答、UI 競合メッセージ、コンソール |
 | 不正URL / 重複URL                          | `validate_http_url` / `add_url`                | `400 invalid_url` / `409 duplicate_url` 返却                                              | HTTP 応答、UI エラー表示         |
 | 不正プロファイル名・パストラバーサル       | `_resolve_profile_dir` / `_resolve_safe_child` | `404 profile_not_found` / `400 invalid_filename` 返却                                     | HTTP 応答                        |
 | 許可外の設定の節の指定 | `_handle_patch_config` / `_handle_put_config` | `400 unsupported_config_section` 返却 | HTTP 応答 |
 | 設定の値の検査の失敗・本文の不備 | `_handle_patch_config` / `_handle_put_config` | `400 invalid_config_value` ほか（3.12）。何も保存しない | HTTP 応答 |
 | 設定の版番号の衝突 | `save_profile_config` | `ConfigRevisionConflictError` を捕捉し `409 revision_conflict`（衝突した節の今の値・出どころ・版番号）。何も保存しない | HTTP 応答、UI 競合メッセージ |
-| サーバー中断によるジョブ残留               | `create_app`（起動時）                         | `fail_interrupted_jobs` で `failed` へ更新                                                | 警告ログ、ジョブ履歴画面         |
+| ジョブの時間切れ（持ち主の CLI が止まった、強制終了された） | `try_create_running_job` / `fail_stale_jobs`（ジョブの一覧・取得の前） | `COALESCE(heartbeat_at, started_at)` が180秒より古い未終了のジョブを、条件付きで `failed`（`Scan job timed out: no heartbeat from the scan process.`）にする。起動時の一括 `failed` はしない | ジョブ履歴画面 |
+| CLI がジョブを失った（取り消し・時間切れ） | `JobHeartbeat`（`touch_job` が False）、`update_scan_results`（`JobLostError`）、メールの直前の `is_job_running` | スキャン結果を保存せず、メールを送らず、終了コード 83 で終わる（ジョブの記録は上書きしない）。メインのタスクの取り消しから30秒たっても終わらなければ、`os._exit(83)` | コンソール、ジョブ履歴画面 |
+| CLI が `WCM_JOB_ID` のジョブを引き継げない（存在しない、別のプロファイル、`running` でない） | `adopt_job` | `JobNotOwnedError`。スキャンせず、終了コード 83 で終わる | コンソール |
+| CLI が自分でジョブを終えられずに終了した | `_execute_scan_job` | runner のあと、まだ未終了のときだけ、条件付きで `failed`（`Scan process exited with code N.` または `Scan process exited without finishing the job.`） | ジョブ履歴画面 |
+| 取り消し API の対象が無い・すでに終わっている | `_handle_cancel_scan` | `404 job_not_found` / `409 job_not_cancellable`。ジョブは変えない | HTTP 応答 |
 
 ---
 
@@ -700,7 +743,7 @@ stateDiagram-v2
 | TR-026 | F-012 | 画像の `cid` が、HTML本文とメール添付で一致する                                                                                                                                                                                                                       |
 | TR-027 | F-013 | `util_handle_path` は拡張子の有無でファイル・ディレクトリを作り分ける                                                                                                                                                                                                 |
 | TR-028 | F-014 | `SQLiteStateStore` は空時のみ JSON から取込し、Web 更新後は旧ファイルを書き出さない                                                                                                                                                     |
-| TR-029 | F-014 | `try_create_running_job` は `BEGIN IMMEDIATE` により同一プロファイルの同時実行を防ぎ、`fail_interrupted_jobs` は起動時に未終了ジョブを `failed` へ回復する                                                                                                            |
+| TR-029 | F-014 | `try_create_running_job` は `BEGIN IMMEDIATE` により同一プロファイルの同時実行を防ぎ、このプロファイルの時間切れのジョブを先に `failed` にして引き継ぐ。起動時に未終了のジョブをまとめて `failed` にする処理（`fail_interrupted_jobs`）は無い |
 | TR-030 | F-015 | `AuthConfig` は PBKDF2-HMAC-SHA256 パスワード検証と HMAC-SHA256 署名付きステートレストークンの有効期限・改ざん検証を行う                                                                                                                                              |
 | TR-031 | F-016 | `create_app` は認証未設定時に常に起動拒否し、無認証オプション（`--allow-insecure-local`）を受け付けない                                                                                                                                                               |
 | TR-032 | F-016 | 公開ルート以外の `/api/*` は有効な Bearer トークン無しで `401` を返し、ログイン連続失敗時は `429 Retry-After` を返す                                                                                                                                                  |
@@ -714,6 +757,12 @@ stateDiagram-v2
 | TR-040 | F-014、F-016 | 設定の保存は、1つのトランザクションで全節の版番号を確かめ、1つでも違えば何も保存せず 409 を返す。null は行を残して共通の設定に戻し、版番号は DB 全体で1つの通し番号から振られ、使い回されない |
 | TR-041 | F-002、F-016 | 許可する節、値の型・範囲・選択肢、プロファイル名の検査は、一元定義（`config/config_schema.json`）を通して正本サーバーと CLI で共有され、一元定義の既定値は WCM-DS-001 §6 と一致する |
 | TR-042 | F-014 | スキーマの版 3 は、版 2 の DB から移行でき、互換の印を 3 に上げるため、版 2 のコードは開かない。移行コマンドは `users/*/config.yaml` を一度だけ取り込み、読めないファイルがあれば終了コード 81 で終わる |
+| TR-043 | F-001、F-014 | スキャンの CLI は、直接起動すると `cli` としてジョブを登録し、`WCM_JOB_ID` があればそのジョブを引き継ぐ。すでに実行中なら実行中のジョブの ID を示して終了コード 82、引き継げなければ終了コード 83 で、スキャンせずに終わる。ジョブは、成功・失敗・例外・中断のいずれでも、CLI 自身が `finally` で終える（件数は CLI が URL の一覧から数える）。すでに終わっているジョブは上書きしない |
+| TR-044 | F-001、F-014 | CLI は、別のスレッドで30秒ごとに生きていることを示す時刻を更新する。`touch_job` が False（ジョブを失った）なら、メインのタスクを取り消し、スキャン結果を保存せず、メールを送らずに、終了コード 83 で終わる。結果の保存は `running` を同じトランザクションで確かめ、メールは送る直前に確かめる。取り消してもプロセスが終わらないときは、`os._exit(83)` で終える |
+| TR-045 | F-014 | 時間切れ（`COALESCE(heartbeat_at, started_at)` が180秒より古い未終了）のジョブだけが、判定と更新を同じ `UPDATE` に書く条件付きの更新で `failed` になり、直前に更新されたジョブは対象にならない。`finish_job` と `cancel_job` は、すでに終わったジョブを上書きしない。部分一意インデックスは、登録の検査を通さない `INSERT` でも、同じプロファイルの2つ目の未終了のジョブを拒む |
+| TR-046 | F-016 | 正本サーバーは、runner に `(profile, job_id)` を渡す。CLI が終えたジョブは書き換えず、CLI が終えずに終了したときだけ条件付きで `failed` にする。停止（`CancelledError`）でも、未終了のジョブだけを `failed` にし、起動時に未終了のジョブを `failed` にしない。既定の runner は、`WCM_JOB_ID` を渡し、停止のときは CLI を `terminate`（待っても終わらなければ `kill`）する |
+| TR-047 | F-016 | ジョブの一覧・取得は、返す前に時間切れのジョブを `failed` にする。`POST /api/scans/{job_id}/cancel` は認証を必須とし、未終了のジョブを `failed` にして 200、存在しなければ 404 `job_not_found`、すでに終わっていれば 409 `job_not_cancellable` を返し、持ち主の終了は待たない |
+| TR-048 | F-014 | スキーマの版 4 は、`heartbeat_at` と部分一意インデックスを足し、互換の印を 3 のまま上げない。版 3 の DB から移行でき、同じプロファイルに未終了のジョブが重なっていれば、確認フラグがなければ一覧を示して止まり、確認フラグがあれば最も新しい1件を残して `failed` にする。ドライランは何も変えない |
 
 ---
 
@@ -746,3 +795,4 @@ stateDiagram-v2
 | Rev.0.12 | 2026-12-03 | xzyozi | #117 D-1（ADR-005）の実装に伴い、スキーマの版管理と移行（開くときの判定、移行の手順、移行のコマンド）を 3.11 に追加し、3.12 の起動検証、6章のエラー処理、TR-036・TR-037 を追記。1.4 から D-1 を削除              |
 | Rev.0.13 | 2026-12-03 | xzyozi | #117 D-2（#115、ADR-004 2.4）の実装に伴い、`DataManager` を `SQLiteStateStore` 経由の読み書き（変わった行のスキャン結果の項目だけを `id` ごとに書く）へ、3.11 の JSON 同期のメソッドを `import_url_file_once` と `update_scan_results` へ、3.12 のスキャンジョブを DB 直接更新（`WCM_DB_PATH`）へ改め、6章と TR-038 を追記。1.4 から D-2 を削除 |
 | Rev.0.14 | 2026-12-04 | xzyozi | #117 D-3（ADR-004 2.4）の実装に伴い、設定を SQLite の節ごとの行へ移した。3.1 の手順（`config.yaml` の取り込み）、3.2 の設定の解決と一元定義（`storage.app_config`）、3.11 の設定のメソッドと移行のコマンド、3.12 の設定の取得・保存（`PATCH` の追加、`PUT` の非推奨化）、4.2、4.3、6章、TR-001 を改め、TR-039〜TR-042 を追記。1.4 から D-3 を削除 |
+| Rev.0.15 | 2026-12-04 | xzyozi | #117 D-5（ADR-004 2.6）の実装に伴い、スキャンのジョブの持ち主を CLI にした。3.1 に、ジョブの確保（登録・引き継ぎ）、生きていることを示す時刻、ジョブを失ったときの動き、終了コード 78〜83 の一覧、3.2 に `DataManager` の `job_id`、3.11 にジョブのメソッド（`adopt_job`・`touch_job`・`fail_stale_jobs`・`finish_job_if_running`・`cancel_job`・`is_job_running`、`try_create_running_job` と `update_scan_results` の変更）と移行の確認（版 4）、3.12 に runner の `(profile, job_id)`、条件付きの `failed`、停止時の扱い、時間切れの処理、取り消し API を、4.3、5章、6章に反映し、TR-029 を改め、TR-043〜TR-048 を追記。起動時の一括 `failed`（`fail_interrupted_jobs`）を廃止。1.4 から D-5 を削除 |
