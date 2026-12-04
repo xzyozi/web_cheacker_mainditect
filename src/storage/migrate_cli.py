@@ -47,9 +47,13 @@ def _print_report(report: MigrationReport) -> None:
     for line in report.applied:
         print(f"  - {line}")
     if report.running_jobs:
-        print(f"未終了のスキャンジョブ: {len(report.running_jobs)} 件")
+        duplicate = report.running_jobs_kind == "duplicate"
+        label = "同じプロファイルで重なっている未終了のスキャンジョブ" if duplicate else "未終了のスキャンジョブ"
+        print(f"{label}: {len(report.running_jobs)} 件")
         for job in report.running_jobs:
             print(f"  - {job['id']}（{job['profile']}、{job['status']}、開始 {job['started_at']}）")
+        if duplicate:
+            print("  （確認のうえで進めると、プロファイルごとに最も新しい1件を残し、古いジョブを failed にします）")
     if report.blocked:
         print(
             "このまま実行すると、未終了のジョブがあるため止まります。"
@@ -195,7 +199,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--confirm-fail-running-jobs",
         action="store_true",
-        help="未終了のスキャンジョブが動いていないことを確かめたうえで、failed にして移行する",
+        help="未終了のスキャンジョブが動いていないことを確かめたうえで、failed にして移行する"
+        "（版 0 の DB は未終了のすべて、版 1〜3 の DB は同じプロファイルで重なっている古い分）",
     )
     parser.add_argument(
         "--base-dir",

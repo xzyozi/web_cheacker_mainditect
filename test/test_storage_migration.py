@@ -328,7 +328,7 @@ def test_unknown_tables_and_columns_do_not_break_current_code(tmp_path):
     try:
         conn.execute("CREATE TABLE future_table (id INTEGER PRIMARY KEY, note TEXT)")
         conn.execute("ALTER TABLE urls ADD COLUMN future_column TEXT")
-        conn.execute("ALTER TABLE scan_jobs ADD COLUMN heartbeat_at TEXT")
+        conn.execute("ALTER TABLE scan_jobs ADD COLUMN future_job_column TEXT")
         conn.commit()
     finally:
         conn.close()
@@ -350,6 +350,228 @@ def test_version_3_adds_config_tables_and_raises_the_mark_to_3():
     assert LATEST_MARK == 3
 
 
+def _make_version_3_db(path: Path, monkeypatch, *, active_jobs: list[tuple[str, str, str]] | None = None) -> None:
+    """版 3 のコードで作った DB（URL を1件、終了したジョブを1件、指定した未終了のジョブを持つ）を作る。
+
+    ``active_jobs`` は (ID, プロファイル, 開始) の一覧。版 3 には heartbeat_at の列も部分一意インデックスもない。
+    """
+    with monkeypatch.context() as m:
+        m.setattr(migration, "MIGRATIONS", migration.MIGRATIONS[:3])
+        m.setattr(migration, "SCHEMA_VERSION", 3)
+        store = SQLiteStateStore(path)
+        store.add_url("jav", "https://example.com/v3")
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute(
+            "INSERT INTO scan_jobs (id, profile, status, trigger_source, started_at, finished_at, exit_code) "
+            "VALUES ('done-0', 'jav', 'succeeded', 'web', '2026-12-01T00:00:00Z', '2026-12-01T00:01:00Z', 0)"
+        )
+        for job_id, profile, started_at in active_jobs or []:
+            conn.execute(
+                "INSERT INTO scan_jobs (id, profile, status, trigger_source, started_at) "
+                "VALUES (?, ?, 'running', 'web', ?)",
+                (job_id, profile, started_at),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _index_names(path: Path) -> set[str]:
+    return {r[0] for r in _read(path, "SELECT name FROM sqlite_master WHERE type = 'index'")}
+
+
+def _job_columns(path: Path) -> list[str]:
+    return [r[1] for r in _read(path, "PRAGMA table_info(scan_jobs)")]
+
+
+def test_version_4_adds_heartbeat_and_the_active_job_index_without_raising_the_mark():
+    v4 = migration.MIGRATIONS[3]
+    assert v4.version == 4 == SCHEMA_VERSION
+    # 前の版（版 3）のコードでも使える変更なので、互換の印は 3 のまま上げない
+    assert v4.min_compatible_version == 3
+    assert LATEST_MARK == 3
+    joined = " ".join(v4.statements)
+    assert "ADD COLUMN heartbeat_at TEXT" in joined
+    assert "CREATE UNIQUE INDEX" in joined and "WHERE status IN ('queued', 'running')" in joined
+
+
+def test_new_database_has_heartbeat_column_and_active_job_index(tmp_path):
+    db = tmp_path / "state.db"
+    SQLiteStateStore(db)
+
+    assert "heartbeat_at" in _job_columns(db)
+    assert "idx_scan_jobs_active_profile" in _index_names(db)
+    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [("3",)]
+
+
+def test_version_3_database_is_migrated_to_version_4_keeping_data(tmp_path, monkeypatch):
+    db = tmp_path / "state.db"
+    _make_version_3_db(db, monkeypatch)
+    assert _read(db, "PRAGMA user_version") == [(3,)]
+    assert "heartbeat_at" not in _job_columns(db)
+    with pytest.raises(SchemaMigrationRequiredError):
+        SQLiteStateStore(db)
+
+    dry = migrate_database(db, dry_run=True, now=NOW)
+    assert dry.applied == [f"版 4: {migration.MIGRATIONS[3].description}"]
+    assert dry.running_jobs == [] and not dry.blocked
+    assert "heartbeat_at" not in _job_columns(db)
+
+    report = migrate_database(db, now=NOW)
+
+    assert (report.from_version, report.to_version) == (3, 4)
+    assert report.min_compatible_version == 3
+    assert report.backup_path is not None
+    assert "heartbeat_at" in _job_columns(db)
+    assert "idx_scan_jobs_active_profile" in _index_names(db)
+    assert _read(db, "PRAGMA user_version") == [(4,)]
+    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [("3",)]
+    # 既存のジョブは、heartbeat_at が NULL のまま残る
+    assert _read(db, "SELECT id, status, heartbeat_at FROM scan_jobs") == [("done-0", "succeeded", None)]
+    store = SQLiteStateStore(db)
+    assert [r["url"] for r in store.list_urls("jav")] == ["https://example.com/v3"]
+
+
+def test_version_3_with_one_unfinished_job_per_profile_migrates_without_confirmation(tmp_path, monkeypatch):
+    db = tmp_path / "state.db"
+    _make_version_3_db(db, monkeypatch, active_jobs=[("a-0", "jav", "2026-12-02T00:00:00Z"), ("b-0", "other", "t")])
+
+    report = migrate_database(db, now=NOW)
+
+    assert report.failed_jobs == 0 and report.running_jobs == []
+    # 未終了のジョブは、そのまま残る（生きていることを示す時刻がないため、時間切れで片づく）
+    assert sorted(_read(db, "SELECT id, status FROM scan_jobs WHERE id != 'done-0'")) == [
+        ("a-0", "running"),
+        ("b-0", "running"),
+    ]
+
+
+def test_version_3_with_duplicate_unfinished_jobs_blocks_until_confirmed(tmp_path, monkeypatch):
+    db = tmp_path / "state.db"
+    _make_version_3_db(
+        db,
+        monkeypatch,
+        active_jobs=[
+            ("jav-old", "jav", "2026-12-01T00:00:00Z"),
+            ("jav-new", "jav", "2026-12-02T00:00:00Z"),
+            ("other-0", "other", "2026-12-01T00:00:00Z"),
+        ],
+    )
+
+    with pytest.raises(MigrationBlockedError) as excinfo:
+        migrate_database(db, now=NOW)
+
+    assert excinfo.value.exit_code == migration.EXIT_MIGRATION_BLOCKED
+    # 重なっているプロファイル（jav）の未終了のジョブだけを一覧にする
+    assert [j["id"] for j in excinfo.value.running_jobs] == ["jav-old", "jav-new"]
+    assert "同じプロファイルに未終了のスキャンジョブが複数" in str(excinfo.value)
+    # 止まったときは、DB もバックアップも変わらない
+    assert _read(db, "PRAGMA user_version") == [(3,)]
+    assert "heartbeat_at" not in _job_columns(db)
+    assert list(tmp_path.glob("*.bak-*")) == []
+
+    report = migrate_database(db, confirm_fail_running_jobs=True, now=NOW)
+
+    # プロファイルごとに最も新しい1件を残し、古い分だけ failed にする
+    assert report.failed_jobs == 1
+    rows = {r[0]: r for r in _read(db, "SELECT id, status, finished_at, error_message FROM scan_jobs")}
+    assert rows["jav-old"][1] == "failed"
+    assert rows["jav-old"][2] == "2026-12-03T01:02:03Z"
+    assert "運用者の確認" in rows["jav-old"][3]
+    assert rows["jav-new"][1] == "running"
+    assert rows["other-0"][1] == "running"
+    assert "idx_scan_jobs_active_profile" in _index_names(db)
+    assert report.backup_path is not None
+    assert _read(report.backup_path, "SELECT status FROM scan_jobs WHERE id = 'jav-old'") == [("running",)]
+    # インデックスができたので、同じプロファイルの2つ目の未終了のジョブは直接 INSERT でも拒まれる
+    conn = sqlite3.connect(str(db))
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO scan_jobs (id, profile, status, trigger_source, started_at) "
+                "VALUES ('jav-3', 'jav', 'running', 'web', 't')"
+            )
+    finally:
+        conn.close()
+
+
+def test_dry_run_with_duplicate_unfinished_jobs_reports_without_raising_or_changing(tmp_path, monkeypatch):
+    db = tmp_path / "state.db"
+    _make_version_3_db(
+        db,
+        monkeypatch,
+        active_jobs=[("jav-0", "jav", "2026-12-01T00:00:00Z"), ("jav-1", "jav", "2026-12-02T00:00:00Z")],
+    )
+    before = db.read_bytes()
+
+    report = migrate_database(db, dry_run=True, now=NOW)
+
+    assert report.blocked and report.running_jobs_kind == "duplicate"
+    assert [j["id"] for j in report.running_jobs] == ["jav-0", "jav-1"]
+    assert report.applied == [f"版 4: {migration.MIGRATIONS[3].description}"]
+    assert report.min_compatible_version == 3
+    assert db.read_bytes() == before
+
+
+def test_cli_dry_run_and_run_show_duplicate_unfinished_jobs(tmp_path, monkeypatch, capsys):
+    db = tmp_path / "state.db"
+    _make_version_3_db(
+        db,
+        monkeypatch,
+        active_jobs=[("jav-0", "jav", "2026-12-01T00:00:00Z"), ("jav-1", "jav", "2026-12-02T00:00:00Z")],
+    )
+    base = ["--base-dir", str(tmp_path)]
+
+    assert migrate_cli_main(["--db", str(db), "--dry-run", *base]) == 0
+    out = capsys.readouterr().out
+    assert "スキーマの版: 3 -> 4" in out
+    assert "同じプロファイルで重なっている未終了のスキャンジョブ: 2 件" in out
+    assert "idx_scan_jobs_active_profile" in out
+    assert "--confirm-fail-running-jobs" in out
+    assert _read(db, "PRAGMA user_version") == [(3,)]
+
+    assert migrate_cli_main(["--db", str(db), *base]) == migration.EXIT_MIGRATION_BLOCKED
+    assert "同じプロファイルに未終了のスキャンジョブが複数" in capsys.readouterr().err
+
+    assert migrate_cli_main(["--db", str(db), "--confirm-fail-running-jobs", *base]) == 0
+    out = capsys.readouterr().out
+    assert "未終了のジョブ 1 件を failed にしました" in out and "移行が完了しました" in out
+    assert _read(db, "PRAGMA user_version") == [(4,)]
+
+
+def test_version_3_code_still_works_on_a_version_4_database(tmp_path, monkeypatch):
+    """前の版（版 3）のコードの登録・一括 failed・終了は、版 4 の DB（列とインデックスの追加後）でも動く。"""
+    db = tmp_path / "state.db"
+    SQLiteStateStore(db)  # 版 4 の DB
+    conn = sqlite3.connect(str(db))
+    try:
+        # 版 3 のコードの try_create_running_job: 列を明記した INSERT と、登録前の未終了のジョブの確認
+        assert (
+            conn.execute(
+                "SELECT id FROM scan_jobs WHERE profile = 'jav' AND status IN ('queued', 'running')"
+            ).fetchone()
+            is None
+        )
+        conn.execute(
+            "INSERT INTO scan_jobs (id, profile, status, trigger_source, started_at) "
+            "VALUES ('old-code-job', 'jav', 'running', 'web', '2026-12-03T00:00:00Z')"
+        )
+        # 版 3 のコードの起動時の fail_interrupted_jobs と finish_job
+        conn.execute(
+            "UPDATE scan_jobs SET status = 'failed', finished_at = 't', error_message = 'x' "
+            "WHERE status IN ('queued', 'running')"
+        )
+        conn.execute("SELECT * FROM scan_jobs WHERE id = 'old-code-job'").fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(migration, "MIGRATIONS", migration.MIGRATIONS[:3])
+    monkeypatch.setattr(migration, "SCHEMA_VERSION", 3)
+    SQLiteStateStore(db)  # 印が 3 のままなので、版 3 のコードで開ける
+
+
 def _make_version_2_db(path: Path, monkeypatch) -> None:
     """版 2 のコードで作った DB（URL を1件、取り込みの記録を1件持つ）を作る。"""
     with monkeypatch.context() as m:
@@ -368,7 +590,7 @@ def _make_version_2_db(path: Path, monkeypatch) -> None:
         conn.close()
 
 
-def test_version_2_database_is_migrated_to_version_3_keeping_data(tmp_path, monkeypatch):
+def test_version_2_database_is_migrated_to_the_latest_version_keeping_data(tmp_path, monkeypatch):
     db = tmp_path / "state.db"
     _make_version_2_db(db, monkeypatch)
     assert _read(db, "PRAGMA user_version") == [(2,)]
@@ -376,12 +598,12 @@ def test_version_2_database_is_migrated_to_version_3_keeping_data(tmp_path, monk
         SQLiteStateStore(db)
 
     dry = migrate_database(db, dry_run=True, now=NOW)
-    assert dry.applied == [f"版 3: {migration.MIGRATIONS[2].description}"]
+    assert dry.applied == [f"版 {m.version}: {m.description}" for m in migration.MIGRATIONS[2:]]
     assert "profile_config" not in _tables(db)
 
     report = migrate_database(db, now=NOW)
 
-    assert (report.from_version, report.to_version) == (2, 3)
+    assert (report.from_version, report.to_version) == (2, SCHEMA_VERSION)
     assert report.min_compatible_version == 3
     assert report.backup_path is not None
     assert {"profile_config", "revision_sequence", "config_imports"} <= _tables(db)

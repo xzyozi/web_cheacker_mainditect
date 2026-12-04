@@ -919,10 +919,9 @@ def create_app(
         resolved_relay_upstream = validate_http_url(raw_relay_upstream).rstrip("/")
 
     resolved_db = Path(db_path) if db_path is not None else resolved_base / "data" / "web_cheacker.db"
+    # 起動時に未終了のジョブをまとめて failed にはしない。持ち主のスキャンの CLI が動いている場合があり、
+    # 動いていないジョブは、生きていることを示す時刻の時間切れで failed にする（ADR-004 2.6）
     store = SQLiteStateStore(resolved_db)
-    recovered = store.fail_interrupted_jobs()
-    if recovered:
-        logger.warning(f"Recovered {recovered} interrupted scan job(s) to failed state on startup.")
 
     async def default_runner(profile: str) -> int:
         return await _default_subprocess_runner(resolved_base, profile, resolved_db)
