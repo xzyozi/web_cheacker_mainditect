@@ -27,6 +27,7 @@ export {
   type ConfigSectionSchema,
   type SchemaConfigEditorProps,
 } from "./components/SchemaConfigEditor.js";
+export { formatDateTime, type FormatDateTimeOptions } from "./format/formatDateTime.js";
 export { AppShell, type AppShellProps, type NavItem } from "./layout/AppShell.js";
 export { SyncStatusPill, type SyncStatusPillProps } from "./sync/SyncStatusPill.js";
 export {

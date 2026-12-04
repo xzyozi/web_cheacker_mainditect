@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ApiError } from "../client/apiClient.js";
+import { formatDateTime } from "../format/formatDateTime.js";
 
 export interface OpsJob {
   id: string;
@@ -123,9 +124,9 @@ export function JobRunnerPanel({
               </div>
               <dl className="ops-cg-detail-list">
                 <dt>開始</dt>
-                <dd>{job.started_at}</dd>
+                <dd>{formatDateTime(job.started_at, { withSeconds: true })}</dd>
                 <dt>終了</dt>
-                <dd>{job.finished_at || "-"}</dd>
+                <dd>{formatDateTime(job.finished_at, { withSeconds: true })}</dd>
               </dl>
               <div className="ops-job-card-result">
                 {job.error_message ? (
