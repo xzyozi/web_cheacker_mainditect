@@ -5,6 +5,7 @@ import {
   type CardGridCard,
   type CardGridSortOption,
   CardGridView,
+  formatDateTime,
   ImageLightboxModal,
   JobRunnerPanel,
   type LogFileMeta,
@@ -242,7 +243,7 @@ function AuthenticatedConsole({
       row.web_page_type || "未判定",
       ...(row.css_selector_list.length > 0 ? [`セレクタ ${row.css_selector_list.length}件`] : []),
     ],
-    footer: `更新: ${row.updated_datetime || "-"}`,
+    footer: `更新: ${formatDateTime(row.updated_datetime)}`,
     media:
       row.image_filename && selectedProfile ? (
         <AuthImage client={client} srcPath={api.imagePath(selectedProfile, row.image_filename)} alt={row.url} />
@@ -293,11 +294,11 @@ function AuthenticatedConsole({
           <dt>ページ種別</dt>
           <dd>{row.web_page_type || "未判定"}</dd>
           <dt>更新日時</dt>
-          <dd>{row.updated_datetime || "-"}</dd>
+          <dd>{formatDateTime(row.updated_datetime)}</dd>
           <dt>Full日時</dt>
-          <dd>{row.full_scan_datetime || "-"}</dd>
+          <dd>{formatDateTime(row.full_scan_datetime)}</dd>
           <dt>登録日時</dt>
-          <dd>{row.created_at || "-"}</dd>
+          <dd>{formatDateTime(row.created_at)}</dd>
           <dt>セレクタ</dt>
           <dd>
             {row.css_selector_list.length === 0 ? (
