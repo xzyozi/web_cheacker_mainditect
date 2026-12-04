@@ -246,6 +246,11 @@ button:active:not(:disabled) {
   color: var(--ops-accent);
 }
 
+.ops-badge-muted {
+  background: var(--ops-surface-alt);
+  color: var(--ops-muted);
+}
+
 .ops-alert {
   border-radius: 8px;
   padding: 10px 14px;
@@ -468,6 +473,20 @@ button:active:not(:disabled) {
   font-size: 13px;
 }
 
+.ops-cg-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ops-muted);
+}
+
+.ops-cg-sort .ops-select {
+  width: auto;
+  padding: 4px 9px;
+  font-size: 13px;
+}
+
 .ops-cg-panel-body {
   display: flex;
   flex-direction: column;
@@ -494,6 +513,7 @@ button:active:not(:disabled) {
 }
 
 .ops-cg-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -547,6 +567,46 @@ button:active:not(:disabled) {
 .ops-cg-card:hover .ops-cg-media img,
 .ops-cg-card:focus-visible .ops-cg-media img {
   transform: scale(1.04);
+}
+
+/* 状態バッジ: メディア左上に重ねる。画像の上でも読めるよう、不透明な背景を足す */
+.ops-cg-status {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 1;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+}
+
+.ops-cg-status.ops-badge-ok {
+  background: var(--ops-surface);
+}
+
+.ops-cg-status.ops-badge-warn {
+  background: var(--ops-warn-soft);
+}
+
+.ops-cg-status.ops-badge-info {
+  background: var(--ops-accent);
+  color: #fff;
+}
+
+.ops-cg-status.ops-badge-muted {
+  background: var(--ops-surface);
+}
+
+.ops-cg-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 18px;
+}
+
+.ops-cg-page-info {
+  font-size: 13px;
+  color: var(--ops-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .ops-cg-placeholder {
@@ -694,6 +754,7 @@ button:active:not(:disabled) {
 }
 
 @media (prefers-reduced-motion: reduce) {
+
   body,
   .ops-cg-card,
   .ops-job-card,

@@ -3,6 +3,7 @@ import {
   AuthGate,
   AuthImage,
   type CardGridCard,
+  type CardGridSortOption,
   CardGridView,
   ImageLightboxModal,
   JobRunnerPanel,
@@ -18,12 +19,26 @@ import {
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { type ProfileConfigResponse, type WatchedUrlRecord, WebCheackerApi } from "./api/webCheackerApi.js";
 import { WEB_CHEACKER_CONFIG_SCHEMA } from "./schema/configSchema.js";
+import { compareTimestampDesc, deriveScanStatus } from "./urlListView.js";
 
 const NAV_ITEMS: readonly NavItem[] = [
   { id: "urls", label: "監視URL一覧" },
   { id: "scans", label: "スキャン実行・履歴" },
   { id: "config", label: "設定 (config.yaml)" },
   { id: "logs", label: "ログ閲覧" },
+];
+
+/** 監視URL一覧の1ページあたりの件数。列数 4 / 3 / 2 のいずれでも端数の行が出ない値 */
+const URL_PAGE_SIZE = 24;
+
+const URL_SORT_OPTIONS: readonly CardGridSortOption<WatchedUrlRecord>[] = [
+  { id: "updated", label: "更新が新しい順", compare: (a, b) => compareTimestampDesc(a.updated_datetime, b.updated_datetime) },
+  { id: "created", label: "登録が新しい順", compare: (a, b) => compareTimestampDesc(a.created_at, b.created_at) },
+  {
+    id: "host",
+    label: "ホスト名順",
+    compare: (a, b) => urlHostLabel(a.url).localeCompare(urlHostLabel(b.url)) || a.url.localeCompare(b.url),
+  },
 ];
 
 interface SyncSnapshotState {
@@ -222,6 +237,7 @@ function AuthenticatedConsole({
     title: urlHostLabel(row.url),
     subtitle: row.url,
     ariaLabel: `${row.url} の詳細を開く`,
+    status: deriveScanStatus(row, new Date()),
     chips: [
       row.web_page_type || "未判定",
       ...(row.css_selector_list.length > 0 ? [`セレクタ ${row.css_selector_list.length}件`] : []),
@@ -352,6 +368,8 @@ function AuthenticatedConsole({
             renderDetail={renderUrlDetail}
             getDetailTitle={(item) => urlHostLabel(item.url)}
             columns={4}
+            sortOptions={URL_SORT_OPTIONS}
+            pageSize={URL_PAGE_SIZE}
             panelTitle="検索・URL追加"
             collapseStorageKey="wcm.urls.panelCollapsed"
             searchPlaceholder="URL やページ種別で検索..."
