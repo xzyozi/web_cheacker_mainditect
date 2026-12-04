@@ -1,3 +1,4 @@
+from .app_config import ConfigValidationError, InvalidProfileError
 from .migration import (
     SCHEMA_VERSION,
     MigrationBlockedError,
@@ -8,22 +9,37 @@ from .migration import (
     migrate_database,
 )
 from .sqlite_store import (
+    ConfigFileUnreadableError,
+    ConfigImportResult,
+    ConfigRevisionConflictError,
+    ConfigSection,
+    ConfigSectionChange,
     DuplicateUrlError,
     InvalidUrlError,
+    ProfileConfig,
     ScanAlreadyRunningError,
     SQLiteStateStore,
     UrlFileUnreadableError,
     UrlImportResult,
     atomic_write_text,
+    read_config_file,
     read_url_file_records,
 )
 
 __all__ = [
     "SCHEMA_VERSION",
+    "ConfigFileUnreadableError",
+    "ConfigImportResult",
+    "ConfigRevisionConflictError",
+    "ConfigSection",
+    "ConfigSectionChange",
+    "ConfigValidationError",
     "DuplicateUrlError",
+    "InvalidProfileError",
     "InvalidUrlError",
     "MigrationBlockedError",
     "MigrationReport",
+    "ProfileConfig",
     "SQLiteStateStore",
     "ScanAlreadyRunningError",
     "SchemaError",
@@ -33,5 +49,6 @@ __all__ = [
     "UrlImportResult",
     "atomic_write_text",
     "migrate_database",
+    "read_config_file",
     "read_url_file_records",
 ]

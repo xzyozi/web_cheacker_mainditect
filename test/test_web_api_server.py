@@ -155,7 +155,7 @@ async def test_profile_urls_config_images_and_logs_crud_and_security(tmp_path):
         )
         assert del_res.status == 200
 
-        # config.yaml 読み取り（共通設定へフォールバック）と更新
+        # 設定の読み取り（共通設定へフォールバック）と、互換の PUT による更新（DB へ保存し、ファイルは書かない）
         cfg_get = await client.get("/api/profiles/jav/config", headers=headers)
         assert cfg_get.status == 200
         assert (await cfg_get.json())["source"] == "common"
@@ -163,11 +163,11 @@ async def test_profile_urls_config_images_and_logs_crud_and_security(tmp_path):
         cfg_put = await client.put(
             "/api/profiles/jav/config",
             headers=headers,
-            json={"config": {"scan": {"worker_threads": 3}, "screenshot": {"enabled": False}}},
+            json={"config": {"scan": {"worker_threads": 3}, "screenshot": {"enabled": True}}},
         )
         assert cfg_put.status == 200
         assert (await cfg_put.json())["source"] == "profile"
-        assert (base / "users" / "jav" / "config.yaml").is_file()
+        assert not (base / "users" / "jav" / "config.yaml").exists()
 
         # 未知の設定セクションは 400（mail 等を書き込ませない）
         bad_cfg = await client.put(
@@ -199,14 +199,6 @@ async def test_profile_urls_config_images_and_logs_crud_and_security(tmp_path):
         large_data = await large_tail.json()
         assert large_data["lines"] == ["row-2497", "row-2498", "row-2499"]
         assert large_data["total_lines"] == 2500
-
-        # 壊れた YAML 読み込みエラー時にファイルシステム内部パスを露出しない
-        (base / "users" / "jav" / "config.yaml").write_text("scan: [\n", encoding="utf-8")
-        broken_cfg = await client.get("/api/profiles/jav/config", headers=headers)
-        assert broken_cfg.status == 500
-        broken_body = await broken_cfg.json()
-        assert broken_body["error"] == "config_read_failed"
-        assert str(tmp_path) not in broken_body["message"]
 
 
 @pytest.mark.asyncio
@@ -343,6 +335,232 @@ async def test_scan_is_refused_while_legacy_url_file_is_unreadable(tmp_path):
         assert ok.status == 202
         urls = (await (await client.get("/api/profiles/jav/urls", headers=headers)).json())["urls"]
         assert sorted(row["url"] for row in urls) == ["https://example.com/fixed", "https://example.com/new"]
+
+
+SCAN_DEFAULTS = {"worker_threads": 2, "timeout_per_url": 60}
+SCREENSHOT_DEFAULTS = {"enabled": False, "email_width": 500, "permanent_width": 1920}
+
+
+@pytest.mark.asyncio
+async def test_get_config_imports_profile_file_once_and_reports_sections(tmp_path):
+    base = _setup_workspace(tmp_path)
+    profile_cfg = base / "users" / "jav" / "config.yaml"
+    profile_cfg.write_text(yaml.safe_dump({"notification": {"type": "email"}}), encoding="utf-8")
+    headers = {"Authorization": "Bearer tok-cfg"}
+    app = create_app(base_dir=base, auth_config=AuthConfig(static_token="tok-cfg"))
+
+    async with TestClient(TestServer(app)) as client:
+        res = await client.get("/api/profiles/jav/config", headers=headers)
+        assert res.status == 200
+        body = await res.json()
+
+        assert body["profile"] == "jav"
+        assert body["source"] == "profile"
+        # ファイルにない節は既定値で作る（共通の scan.worker_threads: 2 ではなく既定値。効いている値を変えない）
+        assert body["config"] == {
+            "scan": SCAN_DEFAULTS,
+            "notification": {"type": "email"},
+            "screenshot": SCREENSHOT_DEFAULTS,
+        }
+        assert set(body["sections"]) == {"scan", "notification", "screenshot"}
+        assert {s["source"] for s in body["sections"].values()} == {"profile"}
+        assert all(isinstance(s["revision"], int) for s in body["sections"].values())
+        assert not profile_cfg.exists() and profile_cfg.with_name("config.yaml.imported").is_file()
+
+        # 取り込んだあとにファイルを書き換えても反映されない（DB が正本）
+        profile_cfg.write_text(yaml.safe_dump({"notification": {"type": "none"}}), encoding="utf-8")
+        again = await (await client.get("/api/profiles/jav/config", headers=headers)).json()
+        assert again["config"]["notification"] == {"type": "email"}
+
+        assert (await client.get("/api/profiles/missing/config", headers=headers)).status == 404
+        assert (await client.get("/api/profiles/jav/config")).status == 401
+
+
+@pytest.mark.asyncio
+async def test_patch_config_saves_changed_sections_with_revisions(tmp_path):
+    base = _setup_workspace(tmp_path)
+    headers = {"Authorization": "Bearer tok-patch"}
+    app = create_app(base_dir=base, auth_config=AuthConfig(static_token="tok-patch"))
+
+    async with TestClient(TestServer(app)) as client:
+        initial = await (await client.get("/api/profiles/jav/config", headers=headers)).json()
+        assert initial["source"] == "common"
+        assert initial["sections"]["scan"] == {"source": "common", "revision": None}
+
+        ok = await client.patch(
+            "/api/profiles/jav/config",
+            headers=headers,
+            json={"sections": {"scan": {"revision": None, "value": {"worker_threads": 4}}}},
+        )
+        assert ok.status == 200
+        saved = await ok.json()
+        assert set(saved) == {"profile", "source", "config", "sections"}
+        assert saved["source"] == "profile"
+        assert saved["config"]["scan"] == {"worker_threads": 4}
+        assert saved["config"]["notification"] == {"type": "none"}  # 共通の設定のまま
+        rev = saved["sections"]["scan"]["revision"]
+        assert saved["sections"]["scan"]["source"] == "profile" and isinstance(rev, int)
+        assert not (base / "users" / "jav" / "config.yaml").exists()
+
+        # 古い版番号は 409。今の値・出どころ・版番号を返し、何も保存しない
+        stale = await client.patch(
+            "/api/profiles/jav/config",
+            headers=headers,
+            json={"sections": {"scan": {"revision": None, "value": {"worker_threads": 8}}}},
+        )
+        assert stale.status == 409
+        stale_body = await stale.json()
+        assert stale_body["error"] == "revision_conflict"
+        assert stale_body["sections"] == {
+            "scan": {"value": {"worker_threads": 4}, "source": "profile", "revision": rev}
+        }
+
+        # 複数の節のうち1つでも版番号が違えば、どれも保存しない
+        mixed = await client.patch(
+            "/api/profiles/jav/config",
+            headers=headers,
+            json={
+                "sections": {
+                    "scan": {"revision": rev, "value": {"worker_threads": 8}},
+                    "screenshot": {"revision": 12345, "value": {"enabled": True}},
+                }
+            },
+        )
+        assert mixed.status == 409
+        assert set((await mixed.json())["sections"]) == {"screenshot"}
+        current = await (await client.get("/api/profiles/jav/config", headers=headers)).json()
+        assert current["config"]["scan"] == {"worker_threads": 4}
+        assert current["sections"]["screenshot"]["revision"] is None
+
+        # null は共通の設定に戻す（行は残り、版番号が上がる）
+        reset = await client.patch(
+            "/api/profiles/jav/config",
+            headers=headers,
+            json={"sections": {"scan": {"revision": rev, "value": None}}},
+        )
+        assert reset.status == 200
+        reset_body = await reset.json()
+        assert reset_body["config"]["scan"] == {"worker_threads": 2}
+        assert reset_body["sections"]["scan"]["source"] == "common"
+        assert reset_body["sections"]["scan"]["revision"] > rev
+        assert reset_body["source"] == "common"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "error"),
+    [
+        ({"sections": {}}, "invalid_payload"),
+        ({"config": {"scan": {}}}, "invalid_payload"),
+        ([1, 2], "invalid_payload"),
+        ({"sections": {"gmail": {"revision": None, "value": {"password": "x"}}}}, "unsupported_config_section"),
+        ({"sections": {"scan": {"value": {"worker_threads": 2}}}}, "invalid_section_payload"),
+        ({"sections": {"scan": {"revision": None}}}, "invalid_section_payload"),
+        ({"sections": {"scan": {"revision": "1", "value": {}}}}, "invalid_revision"),
+        ({"sections": {"scan": {"revision": True, "value": {}}}}, "invalid_revision"),
+        ({"sections": {"scan": {"revision": None, "value": [1]}}}, "invalid_section_type"),
+        ({"sections": {"scan": {"revision": None, "value": {"worker_threads": 0}}}}, "invalid_config_value"),
+        ({"sections": {"notification": {"revision": None, "value": {"type": "slack"}}}}, "invalid_config_value"),
+        ({"sections": {"screenshot": {"revision": None, "value": {"temporary_dir": "C:/t"}}}}, "invalid_config_value"),
+    ],
+)
+async def test_patch_config_rejects_bad_requests_without_saving(tmp_path, payload, error):
+    base = _setup_workspace(tmp_path)
+    headers = {"Authorization": "Bearer tok-bad-patch"}
+    app = create_app(base_dir=base, auth_config=AuthConfig(static_token="tok-bad-patch"))
+
+    async with TestClient(TestServer(app)) as client:
+        res = await client.patch("/api/profiles/jav/config", headers=headers, json=payload)
+        assert res.status == 400
+        assert (await res.json())["error"] == error
+        after = await (await client.get("/api/profiles/jav/config", headers=headers)).json()
+        assert {s["revision"] for s in after["sections"].values()} == {None}
+
+
+@pytest.mark.asyncio
+async def test_put_config_is_kept_for_compatibility_and_writes_only_changed_sections(tmp_path):
+    base = _setup_workspace(tmp_path)
+    headers = {"Authorization": "Bearer tok-put"}
+    app = create_app(base_dir=base, auth_config=AuthConfig(static_token="tok-put"))
+
+    async with TestClient(TestServer(app)) as client:
+        res = await client.put(
+            "/api/profiles/jav/config",
+            headers=headers,
+            json={
+                "config": {
+                    "scan": {"worker_threads": 2},  # 共通の設定と同じ: 書かない
+                    "notification": {"type": "none"},  # 共通の設定と同じ: 書かない
+                    "screenshot": {"enabled": True, "temporary_dir": "C:/tmp/old-ui"},  # 古い画面が送る項目
+                }
+            },
+        )
+        assert res.status == 200
+        body = await res.json()
+        assert body["sections"]["scan"] == {"source": "common", "revision": None}
+        assert body["sections"]["notification"] == {"source": "common", "revision": None}
+        assert body["sections"]["screenshot"]["source"] == "profile"
+        assert body["config"]["screenshot"] == {"enabled": True}
+        assert body["source"] == "profile"
+
+        # 版番号を確かめずに書く（PATCH の版番号と関係なく上書きされる）
+        res2 = await client.put("/api/profiles/jav/config", headers=headers, json={"screenshot": {"enabled": False}})
+        assert res2.status == 200
+        assert (await res2.json())["sections"]["screenshot"]["revision"] > body["sections"]["screenshot"]["revision"]
+
+        bad = await client.put(
+            "/api/profiles/jav/config", headers=headers, json={"config": {"scan": {"worker_threads": 0}}}
+        )
+        assert bad.status == 400
+        assert (await bad.json())["error"] == "invalid_config_value"
+        bad_type = await client.put("/api/profiles/jav/config", headers=headers, json={"config": {"scan": 1}})
+        assert bad_type.status == 400
+
+
+@pytest.mark.asyncio
+async def test_unreadable_profile_config_refuses_scan_but_config_endpoints_still_work(tmp_path):
+    base = _setup_workspace(tmp_path)
+    profile_cfg = base / "users" / "jav" / "config.yaml"
+    profile_cfg.write_text("scan: [\n", encoding="utf-8")
+    headers = {"Authorization": "Bearer tok-badcfg"}
+    ran: list[str] = []
+
+    async def runner(profile: str) -> int:
+        ran.append(profile)
+        return 0
+
+    app = create_app(base_dir=base, auth_config=AuthConfig(static_token="tok-badcfg"), scan_runner=runner)
+    async with TestClient(TestServer(app)) as client:
+        refused = await client.post("/api/profiles/jav/scans", headers=headers)
+        assert refused.status == 409
+        body = await refused.json()
+        assert body["error"] == "config_file_unreadable"
+        assert str(tmp_path) not in body["message"]
+        assert ran == []
+        assert (await (await client.get("/api/profiles/jav/scans", headers=headers)).json())["jobs"] == []
+
+        # 取得・保存は、URL の取り込み失敗と同じく警告にとどめて使える（ファイルは変えない）
+        got = await client.get("/api/profiles/jav/config", headers=headers)
+        assert got.status == 200
+        assert (await got.json())["source"] == "common"
+        patched = await client.patch(
+            "/api/profiles/jav/config",
+            headers=headers,
+            json={"sections": {"screenshot": {"revision": None, "value": {"enabled": True}}}},
+        )
+        assert patched.status == 200
+        put = await client.put("/api/profiles/jav/config", headers=headers, json={"scan": {"worker_threads": 3}})
+        assert put.status == 200
+        assert profile_cfg.read_text(encoding="utf-8") == "scan: [\n"
+
+        # 直したあとは取り込まれてスキャンできる（保存済みの節は DB の行を残す）
+        profile_cfg.write_text(yaml.safe_dump({"screenshot": {"enabled": False}}), encoding="utf-8")
+        ok = await client.post("/api/profiles/jav/scans", headers=headers)
+        assert ok.status == 202
+        cfg = await (await client.get("/api/profiles/jav/config", headers=headers)).json()
+        assert cfg["config"]["screenshot"] == {"enabled": True}
+        assert cfg["config"]["scan"] == {"worker_threads": 3}
+        assert cfg["config"]["notification"] == {"type": "none", "notify_on_error": False}
 
 
 @pytest.mark.asyncio

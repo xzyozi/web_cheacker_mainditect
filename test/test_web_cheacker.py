@@ -74,6 +74,12 @@ def _setup_workspace(tmp_path: Path, temp_dir: Path) -> None:
     )
 
 
+def _import_config(tmp_path: Path) -> None:
+    """スキャンの入口（main）と同じく、プロファイルの config.yaml を既定の DB へ一度だけ取り込む。"""
+    store = SQLiteStateStore(tmp_path / "data" / "web_cheacker.db")
+    store.import_config_file_once("jav", tmp_path / "users" / "jav" / "config.yaml")
+
+
 def test_user_skips_mail_settings_when_email_notifications_are_disabled(
     tmp_path: Path, monkeypatch, web_checker_module
 ):
@@ -84,6 +90,7 @@ def test_user_skips_mail_settings_when_email_notifications_are_disabled(
         yaml.safe_dump({"notification": {"type": "none"}}),
         encoding="utf-8",
     )
+    _import_config(tmp_path)
 
     user = web_checker_module.User("jav")
 
@@ -100,6 +107,7 @@ def test_user_requires_mail_settings_when_email_notifications_are_enabled(
         yaml.safe_dump({"notification": {"type": "email"}}),
         encoding="utf-8",
     )
+    _import_config(tmp_path)
 
     with pytest.raises(FileNotFoundError, match="mail.yaml"):
         web_checker_module.User("jav")

@@ -19,14 +19,15 @@
 ```
 main/
 │
+├─ config/                 # 設定の一元定義 (config_schema.json: 項目・既定値・範囲・選択肢)
 ├─ users/                  # ユーザーごとの設定とデータ
-│   ├─ config.yaml         # 共通のメインアプリケーション設定 (ユーザー専用が無い場合に使用)
+│   ├─ config.yaml         # 共通のメインアプリケーション設定 (DB にプロファイルの設定が無い節で使用)
 │   ├─ sample/             # 新規プロファイル作成用のサンプルテンプレート
 │   │   ├─ cheacker_url.json.sample
 │   │   └─ mail.yaml.sample
 │   └─ {ユーザー名}/        # ユーザーディレクトリ (Git管理対象外、例: 'jav')
 │       ├─ cheacker_url.json  # 旧版の監視対象URLのリスト (JSON配列)。最初の1回だけ SQLite へ取り込み、取り込んだら名前に .imported が付く
-│       ├─ config.yaml        # このユーザー用のメインアプリケーション設定 (任意・共通設定より優先)
+│       ├─ config.yaml        # 旧版のこのユーザー用の設定 (任意)。最初の1回だけ SQLite へ取り込み、取り込んだら名前に .imported が付く
 │       ├─ mail.yaml          # メール通知設定
 │       └─ data/
 │           └─ images/        # スクリーンショットの永続的な保存場所
@@ -91,7 +92,7 @@ pip install ".[quality]"
 
 3.  **ユーザープロファイルの設定:**
     - `users/`ディレクトリ内に新しいディレクトリを作成します (例: `users/my_profile`)。実プロファイルは `.gitignore` により Git 管理対象外になります。
-    - 共通設定として `users/config.yaml` を利用できます。ユーザーごとに設定を上書きしたい場合のみ、`users/my_profile/config.yaml` を作成してください。
+    - 共通設定として `users/config.yaml` を利用できます。プロファイルごとの設定は DB（`data/web_cheacker.db`）が持ち、Web 管理画面の設定画面から節ごとに変更します。
     - `users/sample/` 内の `.sample` ファイルを新しいユーザーディレクトリへコピーし、`.sample` を外して実設定に書き換えます（メール通知を有効にする場合は `mail.yaml.sample` → `mail.yaml` も設定します）。
 
     **a) 監視対象URL（SQLite）**
@@ -105,7 +106,9 @@ pip install ".[quality]"
     ```
 
     **b) `config.yaml`（任意）**
-    このファイルはアプリケーションの動作を制御します。`users/{ユーザー名}/config.yaml` がある場合はそちらを優先して読み込み、無い場合は共通の `users/config.yaml` を読み込みます。どちらも無い場合は警告ログを出力し、既定の動作（空設定）で動作します。
+    このファイルはアプリケーションの動作を制御します。設定は節（`scan`、`notification`、`screenshot`）ごとに、DB のプロファイルの設定、共通の `users/config.yaml`、既定の動作、の順に選ばれます。共通の `users/config.yaml` は毎回読むため、書き換えるとすぐに反映されます。項目の既定値・範囲・選択肢は `config/config_schema.json` にあります。
+
+    旧版の `users/{ユーザー名}/config.yaml` がある場合は、そのプロファイルを最初に使ったとき（スキャン、Web 管理画面、移行コマンド）に、一度だけ DB へ取り込みます。取り込んでも効いている値は変わりません（ファイルにない節は既定値で作ります）。取り込んだファイルは `config.yaml.imported` に名前が変わります。**以後は DB が正本で、ファイルを書き換えても反映されません**（Web API なしで設定を変える管理用 CLI は、ADR-004 の D-7 で追加する予定です）。ファイルが壊れていて読めない場合は、直すか削除するまで、そのプロファイルはスキャンできません（終了コード 81）。以下は、ファイルの形式です。
     ```yaml
     scan:
       worker_threads: 2       # 並列スキャン数

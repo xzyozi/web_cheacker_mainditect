@@ -23,7 +23,7 @@ import yaml
 # +----------------------------------------------------------------
 from content_extractor import DOMTreeSt, extract_main_content, quick_extract_content, save_screenshot
 from mail import send_email
-from storage import SchemaError, SQLiteStateStore, UrlFileUnreadableError
+from storage import ConfigFileUnreadableError, SchemaError, SQLiteStateStore, UrlFileUnreadableError
 from text_struct import text_struct
 from utils import util_str
 from utils.setup_logger import setup_logger
@@ -63,9 +63,10 @@ logger.debug(SCRIPT_PATH)
 # + User class
 # +----------------------------------------------------------------
 class User:
-    def __init__(self, directory):
+    def __init__(self, directory, store: SQLiteStateStore | None = None):
         util_str.ensure_dir("./users/")
 
+        self.profile = directory
         self.directory = os.path.join("users", directory)
 
         # 旧 cheacker_url.json の場所。URL の状態は SQLite が正本で、このファイルは最初の1回だけ取り込む（ADR-004 2.4）
@@ -79,7 +80,7 @@ class User:
         util_str.ensure_dir(self.json_dir_path)
         util_str.ensure_dir(self.image_dir_path)
 
-        self.load_app_config()
+        self.load_app_config(store)
         self.yaml_file = None
         if self.email_enabled:
             self.load_mail_settings()
@@ -103,36 +104,26 @@ class User:
         with open(config_pass) as f:
             self.yaml_file = yaml.safe_load(f)
 
-    def load_app_config(self):
-        """アプリケーション全体の設定を読み込む。
+    def load_app_config(self, store: SQLiteStateStore | None = None):
+        """アプリケーションの設定を、節ごとに解決して読み込む（ADR-004 2.4）。
 
-        ユーザー専用設定（`users/<名前>/config.yaml`）を優先し、
-        無い場合は共通設定（`users/config.yaml`）を読み込む。
+        節ごとに、SQLite のプロファイルの行（値が NULL でなければ）、共通設定（`users/config.yaml`、毎回読む）、
+        空、の順に選ぶ。プロファイルの `config.yaml` は、スキャンの開始時に一度だけ DB へ取り込む（`main`）。
+        `self.config` は、どこにも書かれていない節を含まない「節 → 項目」の辞書で、使う側が既定値を使う。
         """
-        user_config_path = os.path.join(self.directory, "config.yaml")
+        if store is None:
+            store = SQLiteStateStore(state_db_path())
         common_config_path = os.path.join(os.path.dirname(os.path.normpath(self.directory)), "config.yaml")
-        candidate_paths = [user_config_path]
-        if common_config_path != user_config_path:
-            candidate_paths.append(common_config_path)
-
-        for config_path in candidate_paths:
-            try:
-                with open(config_path, "r", encoding="utf-8") as f:
-                    loaded = yaml.safe_load(f)
-                    self.config = loaded if isinstance(loaded, dict) else {}
-                    logger.info(f"Loaded app config from {config_path}")
-                    return
-            except FileNotFoundError:
-                continue
-            except (yaml.YAMLError, OSError, UnicodeDecodeError) as e:
-                logger.error(f"Error loading app config from {config_path}: {e}")
-                self.config = {}
-                return
-
-        logger.warning(
-            f"App config file not found at {user_config_path} or {common_config_path}. Using default behaviors."
-        )
-        self.config = {}  # 設定ファイルがなくてもエラーにならないように空の辞書をセット
+        resolved = store.get_profile_config(self.profile, common_config_path)
+        self.config = resolved.config
+        sources = ", ".join(f"{name}={section.source}" for name, section in resolved.sections.items())
+        if resolved.source == "default":
+            logger.warning(
+                f"No app config for profile '{self.profile}' in the database or {common_config_path}. "
+                "Using default behaviors."
+            )
+        else:
+            logger.info(f"Loaded app config for profile '{self.profile}' ({sources})")
 
     def send_resultmail(self, body, body_type, image_list=None):
         if image_list is None:
@@ -560,7 +551,17 @@ def _cleanup_temp_dir(temp_dir: str) -> None:
 async def main() -> None:
     # 使い方: python web-cheackerV3.py [ユーザー名]（省略時は jav）
     profile = sys.argv[1] if len(sys.argv) > 1 else "jav"
-    user = User(profile)
+    store = SQLiteStateStore(state_db_path())
+    # プロファイルの config.yaml は、最初の一度だけ DB へ取り込む（ADR-004 2.4）。読めなければ止まる（終了コード 81）。
+    # 設定を読む User より前に取り込む（取り込みの前に読むと、共通の設定で動いてしまうため）
+    config_import = store.import_config_file_once(profile, os.path.join("users", profile, "config.yaml"))
+    if config_import.status == "imported":
+        logger.info(
+            f"Imported legacy config file: from_file={config_import.from_file}, "
+            f"defaulted={config_import.defaulted}, kept={config_import.kept_existing}, "
+            f"renamed_to={config_import.renamed_to}"
+        )
+    user = User(profile, store)
     config = user.config
     notification_manager = NotificationManager(user)
 
@@ -568,7 +569,6 @@ async def main() -> None:
     temp_dir = tempfile.mkdtemp(prefix="wcm_temp_")
 
     try:
-        store = SQLiteStateStore(state_db_path())
         import_result = store.import_url_file_once(profile, user.data_file_path)
         if import_result.status == "imported":
             logger.info(
@@ -661,8 +661,8 @@ async def main() -> None:
 if __name__ == "__main__":
     try:
         asyncio.run(main())
-    except (SchemaError, UrlFileUnreadableError) as exc:
-        # DB のスキーマの版が古い、または URL の取り込み元ファイルが読めない。見分けやすい終了コードで終わる
+    except (SchemaError, UrlFileUnreadableError, ConfigFileUnreadableError) as exc:
+        # DB のスキーマの版が古い、または URL・設定の取り込み元ファイルが読めない。見分けやすい終了コードで終わる
         logger.error(str(exc))
         print(f"エラー: {exc}", file=sys.stderr)
         raise SystemExit(exc.exit_code) from exc
