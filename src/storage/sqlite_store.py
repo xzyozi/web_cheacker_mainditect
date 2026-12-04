@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import closing
-from dataclasses import dataclass
+import copy
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 import logging
@@ -16,6 +18,17 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 import uuid
 
+import yaml
+
+from .app_config import (
+    ConfigValidationError,
+    allowed_sections,
+    clean_imported_section,
+    default_section,
+    strip_removed_items,
+    validate_profile_name,
+    validate_section,
+)
 from .migration import ensure_database
 
 logger = logging.getLogger(__name__)
@@ -105,6 +118,174 @@ def _rename_imported_file(path: Path) -> Path | None:
         logger.warning(f"Could not rename imported file '{path}': {e}")
         return None
     return target
+
+
+CONFIG_FILE_UNREADABLE_EXIT_CODE = URL_FILE_UNREADABLE_EXIT_CODE
+
+ConfigSource = Literal["profile", "common", "default"]
+
+
+class ConfigFileUnreadableError(RuntimeError):
+    """取り込み元のプロファイルの ``config.yaml`` が読めない場合に送出される。直すまで、スキャンできない。"""
+
+    exit_code = CONFIG_FILE_UNREADABLE_EXIT_CODE
+
+    def __init__(self, path: Path, reason: str) -> None:
+        self.path = path
+        self.reason = reason
+        super().__init__(
+            f"設定の取り込み元ファイル '{path}' を読めません（{reason}）。"
+            "中身を直すか、不要ならファイルを削除または名前を変えてください。直すまで、このプロファイルのスキャンはできません。"
+        )
+
+
+@dataclass(frozen=True)
+class ConfigSection:
+    """解決した1つの節。``revision`` はプロファイルの行の版番号（行が無ければ None）。"""
+
+    value: dict[str, Any]
+    source: ConfigSource
+    revision: int | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"value": copy.deepcopy(self.value), "source": self.source, "revision": self.revision}
+
+
+@dataclass(frozen=True)
+class ProfileConfig:
+    """節ごとに解決したプロファイルの設定。"""
+
+    sections: dict[str, ConfigSection]
+
+    @property
+    def config(self) -> dict[str, dict[str, Any]]:
+        """節 → 項目の辞書。どこにも書かれていない節（出どころ ``default``）は含めない（使う側が既定値を使う）。"""
+        return {name: copy.deepcopy(s.value) for name, s in self.sections.items() if s.source != "default"}
+
+    @property
+    def source(self) -> ConfigSource:
+        """全体の出どころ。どれかの節がプロファイルの値なら ``profile``、共通の設定の節があれば ``common``。"""
+        sources = {s.source for s in self.sections.values()}
+        if "profile" in sources:
+            return "profile"
+        return "common" if "common" in sources else "default"
+
+    def section_states(self) -> dict[str, dict[str, Any]]:
+        return {name: {"source": s.source, "revision": s.revision} for name, s in self.sections.items()}
+
+
+@dataclass(frozen=True)
+class ConfigSectionChange:
+    """保存する1つの節。``revision`` は期待する版番号（行が無ければ None）、``value`` の None は共通の設定に戻す。"""
+
+    revision: int | None
+    value: dict[str, Any] | None
+
+
+class ConfigRevisionConflictError(RuntimeError):
+    """保存する節の版番号が1つでも違う場合に送出される。何も保存していない。``conflicts`` は衝突した節の今の状態。"""
+
+    def __init__(self, conflicts: dict[str, ConfigSection]) -> None:
+        self.conflicts = conflicts
+        super().__init__(f"Config revision conflict: {sorted(conflicts)}")
+
+
+@dataclass
+class ConfigImportResult:
+    """``import_config_file_once`` の結果。節の名前を、ファイルから・既定値で作った・DB の行を残した、に分ける。"""
+
+    status: Literal["imported", "already_imported", "no_file"]
+    from_file: list[str] = field(default_factory=list)
+    defaulted: list[str] = field(default_factory=list)
+    kept_existing: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    renamed_to: Path | None = None
+
+
+def read_config_file(path: Path) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """プロファイルの ``config.yaml`` を読み、(取り込む節, 警告の一覧) を返す。
+
+    空のファイル（空・null）は節なしとして読む。許可していない節、廃止した項目、知らない項目は捨てて警告にする。
+    範囲・選択肢に合わない値は警告だけで残す。null の節は項目のない節として読む。
+    読めない場合（読み込み・文字コード・YAML の誤り、最上位が辞書でない、許可する節が辞書でない）は
+    ``ConfigFileUnreadableError`` を送出する。
+    """
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigFileUnreadableError(path, f"読み込みに失敗: {type(e).__name__}") from e
+    except yaml.YAMLError as e:
+        raise ConfigFileUnreadableError(path, "YAML として不正") from e
+    if loaded is None:
+        return {}, []
+    if not isinstance(loaded, dict):
+        raise ConfigFileUnreadableError(path, "最上位が辞書ではない")
+    allowed = allowed_sections()
+    sections: dict[str, dict[str, Any]] = {}
+    warnings: list[str] = []
+    for name, value in loaded.items():
+        if name not in allowed:
+            warnings.append(f"節 {name} は許可していないため、取り込みません。")
+            continue
+        if value is None:
+            value = {}
+        if not isinstance(value, dict):
+            raise ConfigFileUnreadableError(path, f"節 {name} が辞書ではない")
+        cleaned, section_warnings = clean_imported_section(name, value)
+        sections[name] = cleaned
+        warnings.extend(section_warnings)
+    return sections, warnings
+
+
+def _read_common_config(path: Path) -> dict[str, dict[str, Any]]:
+    """共通の設定（``users/config.yaml``）を毎回読む。無い・読めないときは空（読めないときは警告）。"""
+    if not path.is_file():
+        return {}
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+        logger.warning(f"Could not read common config '{path}'; using no common sections: {type(e).__name__}")
+        return {}
+    if loaded is None:
+        return {}
+    if not isinstance(loaded, dict):
+        logger.warning(f"Common config '{path}' is not a mapping; using no common sections.")
+        return {}
+    common: dict[str, dict[str, Any]] = {}
+    for name in allowed_sections():
+        value = loaded.get(name)
+        if isinstance(value, dict):
+            common[name] = value
+        elif value is not None:
+            logger.warning(f"Section '{name}' in common config '{path}' is not a mapping; ignoring it.")
+    return common
+
+
+def _decode_section(profile: str, section: str, raw: str) -> dict[str, Any]:
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        value = None
+    if not isinstance(value, dict):
+        logger.warning(f"Stored config section '{section}' of profile '{profile}' is not an object; using empty.")
+        return {}
+    return value
+
+
+def _resolve_config(
+    profile: str, rows: dict[str, tuple[str | None, int]], common: dict[str, dict[str, Any]]
+) -> ProfileConfig:
+    sections: dict[str, ConfigSection] = {}
+    for name in allowed_sections():
+        row = rows.get(name)
+        revision = row[1] if row is not None else None
+        if row is not None and row[0] is not None:
+            sections[name] = ConfigSection(_decode_section(profile, name, row[0]), "profile", revision)
+        elif name in common:
+            sections[name] = ConfigSection(copy.deepcopy(common[name]), "common", revision)
+        else:
+            sections[name] = ConfigSection({}, "default", revision)
+    return ProfileConfig(sections)
 
 
 class InvalidUrlError(ValueError):
@@ -404,6 +585,233 @@ class SQLiteStateStore:
             except Exception:
                 conn.execute("ROLLBACK")
                 raise
+        result.renamed_to = _rename_imported_file(path)
+        return result
+
+    # ------------------------------------------------------------------
+    # プロファイルの設定（ADR-004 2.4、#117 D-3）
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _is_config_imported(conn: sqlite3.Connection, profile: str) -> bool:
+        return conn.execute("SELECT 1 FROM config_imports WHERE profile = ?", (profile,)).fetchone() is not None
+
+    @staticmethod
+    def _read_config_rows(conn: sqlite3.Connection, profile: str) -> dict[str, tuple[str | None, int]]:
+        return {
+            row["section"]: (row["value_json"], int(row["revision"]))
+            for row in conn.execute(
+                "SELECT section, value_json, revision FROM profile_config WHERE profile = ?", (profile,)
+            )
+        }
+
+    @staticmethod
+    def _next_revision(conn: sqlite3.Connection) -> int:
+        """DB 全体で1つの通し番号を1つ進めて返す。呼び出し側の ``BEGIN IMMEDIATE`` の中で使う。"""
+        if conn.execute("UPDATE revision_sequence SET value = value + 1 WHERE id = 1").rowcount == 0:
+            conn.execute("INSERT INTO revision_sequence (id, value) VALUES (1, 1)")
+        row = conn.execute("SELECT value FROM revision_sequence WHERE id = 1").fetchone()
+        return int(row["value"])
+
+    def _write_config_section(
+        self,
+        conn: sqlite3.Connection,
+        profile: str,
+        section: str,
+        value: dict[str, Any] | None,
+        now: str,
+    ) -> int:
+        """節の行を書き、新しい版番号を返す。``value`` が None なら行を消さずに値を NULL にする。"""
+        revision = self._next_revision(conn)
+        value_json = None if value is None else json.dumps(value, ensure_ascii=False, sort_keys=True)
+        conn.execute(
+            """
+            INSERT INTO profile_config (profile, section, value_json, revision, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (profile, section) DO UPDATE SET
+                value_json = excluded.value_json, revision = excluded.revision, updated_at = excluded.updated_at
+            """,
+            (profile, section, value_json, revision, now),
+        )
+        return revision
+
+    def get_profile_config(self, profile: str, common_config_path: str | Path) -> ProfileConfig:
+        """節ごとに設定を解決する。プロファイルの行の値（NULL でなければ）、共通の設定の節、空、の順に選ぶ。"""
+        validate_profile_name(profile)
+        common = _read_common_config(Path(common_config_path))
+        with closing(self._connect()) as conn:
+            rows = self._read_config_rows(conn, profile)
+        return _resolve_config(profile, rows, common)
+
+    def save_profile_config(
+        self,
+        profile: str,
+        changes: Mapping[str, ConfigSectionChange],
+        common_config_path: str | Path,
+    ) -> ProfileConfig:
+        """変えた節だけを、節ごとの版番号を確かめて保存する（PATCH）。
+
+        1つの ``BEGIN IMMEDIATE`` の中で全節の版番号を確かめ、1つでも違えば何も書かずに
+        ``ConfigRevisionConflictError`` を送出する。値は一元定義で検査し、不合格なら ``ConfigValidationError``。
+        成功したら、節ごとに通し番号から新しい版番号を振り、保存後の設定を返す。
+        """
+        validate_profile_name(profile)
+        if not changes:
+            raise ConfigValidationError(["At least one section is required."])
+        allowed = allowed_sections()
+        errors: list[str] = []
+        normalized: dict[str, ConfigSectionChange] = {}
+        for section, change in changes.items():
+            if section not in allowed:
+                errors.append(f"{section} is not an allowed section.")
+                continue
+            revision = change.revision
+            if revision is not None and (isinstance(revision, bool) or not isinstance(revision, int)):
+                errors.append(f"{section}.revision must be an integer or null.")
+                continue
+            try:
+                value = None if change.value is None else validate_section(section, change.value)
+            except ConfigValidationError as exc:
+                errors.extend(exc.errors)
+                continue
+            normalized[section] = ConfigSectionChange(revision, value)
+        if errors:
+            raise ConfigValidationError(errors)
+
+        common = _read_common_config(Path(common_config_path))
+        now = _utc_now_iso()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._read_config_rows(conn, profile)
+                conflicts = [
+                    section
+                    for section, change in normalized.items()
+                    if (rows[section][1] if section in rows else None) != change.revision
+                ]
+                if conflicts:
+                    current = _resolve_config(profile, rows, common)
+                    conn.execute("ROLLBACK")
+                    raise ConfigRevisionConflictError({s: current.sections[s] for s in conflicts})
+                for section, change in normalized.items():
+                    self._write_config_section(conn, profile, section, change.value, now)
+                rows = self._read_config_rows(conn, profile)
+                conn.execute("COMMIT")
+            except ConfigRevisionConflictError:
+                raise
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return _resolve_config(profile, rows, common)
+
+    def replace_changed_sections(
+        self,
+        profile: str,
+        config: Mapping[str, Any],
+        common_config_path: str | Path,
+    ) -> ProfileConfig:
+        """互換の PUT: 送られた各節を今効いている値と比べ、違う節だけを版番号を確かめずに書く。
+
+        廃止した項目（``screenshot.temporary_dir`` など、古い画面が送る）は比べる前に取り除く。
+        次の画面側の変更で PUT を削除したら、このメソッドも削除する（非推奨）。
+        """
+        validate_profile_name(profile)
+        allowed = allowed_sections()
+        errors: list[str] = []
+        values: dict[str, dict[str, Any]] = {}
+        for section, raw_value in config.items():
+            if section not in allowed:
+                errors.append(f"{section} is not an allowed section.")
+                continue
+            if not isinstance(raw_value, dict):
+                errors.append(f"{section} must be an object.")
+                continue
+            try:
+                values[section] = validate_section(section, strip_removed_items(section, raw_value))
+            except ConfigValidationError as exc:
+                errors.extend(exc.errors)
+        if errors:
+            raise ConfigValidationError(errors)
+
+        common = _read_common_config(Path(common_config_path))
+        now = _utc_now_iso()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._read_config_rows(conn, profile)
+                current = _resolve_config(profile, rows, common)
+                for section, value in values.items():
+                    if current.sections[section].value != value:
+                        self._write_config_section(conn, profile, section, value, now)
+                rows = self._read_config_rows(conn, profile)
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return _resolve_config(profile, rows, common)
+
+    def import_config_file_once(self, profile: str, yaml_path: str | Path) -> ConfigImportResult:
+        """プロファイルの ``config.yaml`` を、プロファイルごとに一度だけ DB へ取り込む（ADR-004 2.4）。
+
+        取り込んでも効いている値を変えないよう、ファイルにない節も WCM-DS-001 の既定値で行を作る（空のファイルは
+        すべての節を既定値で作る）。すでに DB に行がある節は、その行を残す。取り込んだ記録を ``config_imports`` に
+        同じトランザクションで残し、ファイルの名前に ``.imported`` を付ける。読めないファイルは取り込まず
+        ``ConfigFileUnreadableError`` を送出する。取り込み済みのプロファイルに残ったファイルは、読まずに警告する。
+        """
+        validate_profile_name(profile)
+        path = Path(yaml_path)
+        with closing(self._connect()) as conn:
+            if self._is_config_imported(conn, profile):
+                if path.is_file():
+                    logger.warning(
+                        f"Profile '{profile}' config was already imported; '{path.name}' is not read. "
+                        "The settings are kept in the database (rename or remove the file)."
+                    )
+                return ConfigImportResult(status="already_imported")
+            if not path.is_file():
+                return ConfigImportResult(status="no_file")
+            try:
+                sections, warnings = read_config_file(path)
+            except ConfigFileUnreadableError:
+                # 同時に取り込んだ別の呼び出しが、読む直前に名前を変えた場合は、取り込み済みとして扱う
+                if self._is_config_imported(conn, profile):
+                    return ConfigImportResult(status="already_imported")
+                raise
+
+            result = ConfigImportResult(status="imported", warnings=warnings)
+            now = _utc_now_iso()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if self._is_config_imported(conn, profile):
+                    conn.execute("COMMIT")
+                    return ConfigImportResult(status="already_imported")
+                rows = self._read_config_rows(conn, profile)
+                for section in allowed_sections():
+                    if section in rows:
+                        result.kept_existing.append(section)
+                        continue
+                    if section in sections:
+                        value = sections[section]
+                        result.from_file.append(section)
+                    else:
+                        value = default_section(section)
+                        result.defaulted.append(section)
+                    self._write_config_section(conn, profile, section, value, now)
+                conn.execute(
+                    "INSERT INTO config_imports (profile, imported_at, source_name, section_count) VALUES (?, ?, ?, ?)",
+                    (profile, now, path.name, len(sections)),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        for message in warnings:
+            logger.warning(f"Config import for profile '{profile}': {message}")
+        if result.kept_existing:
+            logger.warning(
+                f"Config import for profile '{profile}': sections already in the database were kept: "
+                f"{result.kept_existing}"
+            )
         result.renamed_to = _rename_imported_file(path)
         return result
 

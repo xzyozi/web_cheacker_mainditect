@@ -24,6 +24,8 @@ from storage.migration import BASELINE_STATEMENTS, Migration
 from web_api import server
 
 NOW = datetime(2026, 12, 3, 1, 2, 3, tzinfo=timezone.utc)
+# 今のコードの最新の版が書く互換の印（版 3 で 3 に上げた）
+LATEST_MARK = max(m.min_compatible_version for m in migration.MIGRATIONS)
 
 
 def _make_legacy_db(path: Path, *, running_jobs: int = 0) -> None:
@@ -87,8 +89,9 @@ def test_new_database_is_created_at_latest_version(tmp_path):
     SQLiteStateStore(db)
 
     assert _read(db, "PRAGMA user_version") == [(SCHEMA_VERSION,)]
-    assert {"urls", "scan_jobs", "schema_meta"} <= _tables(db)
-    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [("1",)]
+    assert {"urls", "scan_jobs", "schema_meta", "profile_config", "revision_sequence", "config_imports"} <= _tables(db)
+    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [(str(LATEST_MARK),)]
+    assert _read(db, "SELECT id, value FROM revision_sequence") == [(1, 0)]
     assert _read(db, "PRAGMA journal_mode") == [("wal",)]
     # 2回目以降は何も変えずに開ける
     SQLiteStateStore(db)
@@ -184,7 +187,7 @@ def test_migrate_legacy_database_takes_backup_and_keeps_data(tmp_path):
 
     assert (report.from_version, report.to_version) == (0, SCHEMA_VERSION)
     assert not report.created and not report.up_to_date
-    assert report.min_compatible_version == 1
+    assert report.min_compatible_version == LATEST_MARK
     assert report.backup_path is not None
     assert report.backup_path.name == "state.db.bak-20261203T010203Z"
     # バックアップは移行前の内容（版 0、schema_meta なし）
@@ -340,13 +343,72 @@ def test_unknown_tables_and_columns_do_not_break_current_code(tmp_path):
     assert store.get_job(job["id"])["status"] == "succeeded"
 
 
+def test_version_3_adds_config_tables_and_raises_the_mark_to_3():
+    v3 = migration.MIGRATIONS[2]
+    assert v3.version == 3
+    assert v3.min_compatible_version == 3
+    assert LATEST_MARK == 3
+
+
+def _make_version_2_db(path: Path, monkeypatch) -> None:
+    """版 2 のコードで作った DB（URL を1件、取り込みの記録を1件持つ）を作る。"""
+    with monkeypatch.context() as m:
+        m.setattr(migration, "MIGRATIONS", migration.MIGRATIONS[:2])
+        m.setattr(migration, "SCHEMA_VERSION", 2)
+        store = SQLiteStateStore(path)
+        store.add_url("jav", "https://example.com/v2")
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute(
+            "INSERT INTO url_imports (profile, imported_at, source_name, url_count) "
+            "VALUES ('jav', 't', 'cheacker_url.json', 1)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_version_2_database_is_migrated_to_version_3_keeping_data(tmp_path, monkeypatch):
+    db = tmp_path / "state.db"
+    _make_version_2_db(db, monkeypatch)
+    assert _read(db, "PRAGMA user_version") == [(2,)]
+    with pytest.raises(SchemaMigrationRequiredError):
+        SQLiteStateStore(db)
+
+    dry = migrate_database(db, dry_run=True, now=NOW)
+    assert dry.applied == [f"版 3: {migration.MIGRATIONS[2].description}"]
+    assert "profile_config" not in _tables(db)
+
+    report = migrate_database(db, now=NOW)
+
+    assert (report.from_version, report.to_version) == (2, 3)
+    assert report.min_compatible_version == 3
+    assert report.backup_path is not None
+    assert {"profile_config", "revision_sequence", "config_imports"} <= _tables(db)
+    assert _read(db, "SELECT id, value FROM revision_sequence") == [(1, 0)]
+    assert _read(db, "SELECT profile FROM url_imports") == [("jav",)]
+    store = SQLiteStateStore(db)
+    assert [r["url"] for r in store.list_urls("jav")] == ["https://example.com/v2"]
+
+
+def test_version_2_code_refuses_the_migrated_database(tmp_path, monkeypatch):
+    """互換の印が 3 なので、版 2 のコードに戻すと開かない（プロファイルの設定を読めず共通の設定で動くのを防ぐ）。"""
+    db = tmp_path / "state.db"
+    SQLiteStateStore(db)
+    monkeypatch.setattr(migration, "MIGRATIONS", migration.MIGRATIONS[:2])
+    monkeypatch.setattr(migration, "SCHEMA_VERSION", 2)
+
+    with pytest.raises(SchemaIncompatibleError):
+        SQLiteStateStore(db)
+
+
 @pytest.fixture
 def staged_migrations(monkeypatch):
     """今の最新の版の次に、互換の印を上げない版と、互換の印を上げる版を足した状態にする。"""
     latest = SCHEMA_VERSION
     steps = (
         *migration.MIGRATIONS,
-        Migration(latest + 1, "urls に note 列を足す", 1, ("ALTER TABLE urls ADD COLUMN note TEXT",)),
+        Migration(latest + 1, "urls に note 列を足す", LATEST_MARK, ("ALTER TABLE urls ADD COLUMN note TEXT",)),
         Migration(
             latest + 2,
             "互換でない変更",
@@ -385,16 +447,16 @@ def test_compatible_step_keeps_mark_and_older_code_still_opens(tmp_path, monkeyp
     latest = SCHEMA_VERSION
     steps = (
         *migration.MIGRATIONS,
-        Migration(latest + 1, "urls に note 列を足す", 1, ("ALTER TABLE urls ADD COLUMN note TEXT",)),
+        Migration(latest + 1, "urls に note 列を足す", LATEST_MARK, ("ALTER TABLE urls ADD COLUMN note TEXT",)),
     )
     monkeypatch.setattr(migration, "MIGRATIONS", steps)
     monkeypatch.setattr(migration, "SCHEMA_VERSION", latest + 1)
     with pytest.raises(SchemaMigrationRequiredError):
         SQLiteStateStore(db)
     migrate_database(db, now=NOW)
-    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [("1",)]
+    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [(str(LATEST_MARK),)]
 
-    # 前の版のコードに戻しても、印が 1 なので開ける
+    # 前の版のコードに戻しても、印が今の最新の版以下なので開ける
     monkeypatch.setattr(migration, "MIGRATIONS", steps[:-1])
     monkeypatch.setattr(migration, "SCHEMA_VERSION", latest)
     SQLiteStateStore(db)

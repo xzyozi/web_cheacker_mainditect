@@ -134,6 +134,43 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=3,
+        description=(
+            "プロファイルの設定の表 profile_config、DB 全体の通し番号の表 revision_sequence、"
+            "config.yaml の取り込み記録の表 config_imports を追加する"
+        ),
+        # 取り込んだ config.yaml の名前を .imported に変えるため、版 2 のコードに戻すとプロファイルの設定を読めず、
+        # 共通の設定で動く（メール通知や撮影が始まることがある）。前の版では安全に使えないため、印を 3 に上げる
+        min_compatible_version=3,
+        statements=(
+            """
+            CREATE TABLE IF NOT EXISTS profile_config (
+                profile TEXT NOT NULL,
+                section TEXT NOT NULL,
+                value_json TEXT,
+                revision INTEGER NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (profile, section)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS revision_sequence (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                value INTEGER NOT NULL
+            )
+            """,
+            "INSERT OR IGNORE INTO revision_sequence (id, value) VALUES (1, 0)",
+            """
+            CREATE TABLE IF NOT EXISTS config_imports (
+                profile TEXT PRIMARY KEY,
+                imported_at TEXT NOT NULL,
+                source_name TEXT NOT NULL,
+                section_count INTEGER NOT NULL
+            )
+            """,
+        ),
+    ),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1].version

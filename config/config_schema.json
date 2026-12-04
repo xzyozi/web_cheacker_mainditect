@@ -1,0 +1,17 @@
+{
+  "sections": {
+    "scan": {
+      "worker_threads": { "type": "integer", "default": 2, "min": 1, "max": 16 },
+      "timeout_per_url": { "type": "number", "default": 60, "min": 5, "max": 600 }
+    },
+    "notification": {
+      "type": { "type": "string", "default": "none", "choices": ["email", "none"] },
+      "notify_on_error": { "type": "boolean", "default": false }
+    },
+    "screenshot": {
+      "enabled": { "type": "boolean", "default": false },
+      "email_width": { "type": "integer", "default": 500, "min": 100, "max": 4000 },
+      "permanent_width": { "type": "integer", "default": 1920, "min": 100, "max": 4000 }
+    }
+  }
+}
