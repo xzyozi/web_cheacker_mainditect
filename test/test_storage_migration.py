@@ -540,6 +540,25 @@ def test_cli_dry_run_and_run_show_duplicate_unfinished_jobs(tmp_path, monkeypatc
     assert _read(db, "PRAGMA user_version") == [(4,)]
 
 
+def test_cli_shows_version_4_changes_for_a_version_3_database(tmp_path, monkeypatch, capsys):
+    db = tmp_path / "state.db"
+    _make_version_3_db(db, monkeypatch, active_jobs=[("jav-0", "jav", "2026-12-01T00:00:00Z")])
+    base = ["--base-dir", str(tmp_path)]
+
+    assert migrate_cli_main(["--db", str(db), "--dry-run", *base]) == 0
+    out = capsys.readouterr().out
+    assert "スキーマの版: 3 -> 4" in out
+    assert "版 4:" in out and "heartbeat_at" in out and "idx_scan_jobs_active_profile" in out
+    # 同じプロファイルに未終了のジョブが1件だけなら、確認なしで移行できる
+    assert "未終了のスキャンジョブ" not in out and "--confirm-fail-running-jobs" not in out
+    assert "heartbeat_at" not in _job_columns(db)
+
+    assert migrate_cli_main(["--db", str(db), *base]) == 0
+    out = capsys.readouterr().out
+    assert "移行が完了しました" in out and "バックアップ" in out
+    assert "heartbeat_at" in _job_columns(db)
+
+
 def test_version_3_code_still_works_on_a_version_4_database(tmp_path, monkeypatch):
     """前の版（版 3）のコードの登録・一括 failed・終了は、版 4 の DB（列とインデックスの追加後）でも動く。"""
     db = tmp_path / "state.db"
