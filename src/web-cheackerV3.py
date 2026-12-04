@@ -23,7 +23,17 @@ import yaml
 # +----------------------------------------------------------------
 from content_extractor import DOMTreeSt, extract_main_content, quick_extract_content, save_screenshot
 from mail import send_email
-from storage import ConfigFileUnreadableError, SchemaError, SQLiteStateStore, UrlFileUnreadableError
+from storage import (
+    ConfigFileUnreadableError,
+    JobLostError,
+    JobNotOwnedError,
+    ScanAlreadyRunningError,
+    SchemaError,
+    SQLiteStateStore,
+    UrlFileUnreadableError,
+    sqlite_store,
+)
+from storage.exit_codes import EXIT_JOB_LOST
 from text_struct import text_struct
 from utils import util_str
 from utils.setup_logger import setup_logger
@@ -331,9 +341,11 @@ DATA_COLUMNS = ("id", "url", "run_code", *SCAN_STATE_KEYS[1:])
 class DataManager:
     """URL の状態を `SQLiteStateStore` から読み、スキャン結果の項目だけを URL の行ごとに書く（ADR-004 2.4）。"""
 
-    def __init__(self, store: SQLiteStateStore, profile: str):
+    def __init__(self, store: SQLiteStateStore, profile: str, job_id: str | None = None):
         self.store = store
         self.profile = profile
+        # 持っているスキャンのジョブの ID。渡すと、保存のたびに、ジョブが running であることを確かめてから書く
+        self.job_id = job_id
         self.lock = threading.Lock()
 
         rows = store.list_urls(profile)
@@ -427,7 +439,11 @@ class DataManager:
                     updates.append({"id": row_id, "run_code": now, **state})
                     self.df.at[index, "run_code"] = now
             if updates:
-                self.store.update_scan_results(self.profile, updates)
+                if self.job_id is None:
+                    self.store.update_scan_results(self.profile, updates)
+                else:
+                    # ジョブを失っていれば JobLostError で何も書かれない（取り消された、時間切れ）
+                    self.store.update_scan_results(self.profile, updates, job_id=self.job_id)
             self._saved_state = states
 
     def chk_diff(self) -> list:
@@ -548,6 +564,114 @@ def _cleanup_temp_dir(temp_dir: str) -> None:
         shutil.rmtree(temp_dir)
 
 
+JOB_ID_ENV = "WCM_JOB_ID"
+# ジョブを失ってメインのタスクを取り消したあと、プロセスがこの時間たっても終わらないときに、強制的に終える（最後の手段）
+JOB_LOST_EXIT_GRACE_SECONDS = 30.0
+
+
+def _force_exit(code: int) -> None:
+    """後始末をせずにプロセスを終える。ジョブを失ったあとも、メインのタスクが止まらないときだけ使う。"""
+    os._exit(code)
+
+
+class JobHeartbeat:
+    """持っているジョブの、生きていることを示す時刻を、別のスレッドで定期的に更新する（ADR-004 2.6）。
+
+    asyncio のイベントループとは別のデーモンスレッドで動くため、メインの処理が詰まっても更新は遅れない。
+    ``touch_job`` が False を返したら、ジョブを失ったとみなし、メインのタスクを取り消す（``lost`` が True になる）。
+    取り消してから ``JOB_LOST_EXIT_GRACE_SECONDS`` たってもプロセスが終わらなければ、終了コード 83 で強制的に終える。
+    """
+
+    def __init__(
+        self,
+        store: SQLiteStateStore,
+        job_id: str,
+        loop: asyncio.AbstractEventLoop,
+        task: asyncio.Task,
+        interval: float | None = None,
+        grace: float | None = None,
+    ) -> None:
+        self.store = store
+        self.job_id = job_id
+        self.loop = loop
+        self.task = task
+        # 定数は呼び出しのたびに読む（テストで短く差し替えられるように）
+        self.interval = sqlite_store.JOB_HEARTBEAT_INTERVAL_SECONDS if interval is None else interval
+        self.grace = JOB_LOST_EXIT_GRACE_SECONDS if grace is None else grace
+        self.lost = False
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name=f"job-heartbeat-{job_id}", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive() and self._thread is not threading.current_thread():
+            self._thread.join(timeout=5.0)
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            try:
+                alive = self.store.touch_job(self.job_id)
+            except Exception as e:  # noqa: BLE001 - DB が一時的に使えないだけでは、ジョブを失ったとはみなさない
+                logger.warning(f"Could not update the job heartbeat ({type(e).__name__}); will retry.")
+                continue
+            if alive:
+                continue
+            logger.error(f"Scan job '{self.job_id}' was lost (cancelled or timed out). Stopping the scan.")
+            self.lost = True
+            try:
+                self.loop.call_soon_threadsafe(self.task.cancel)
+            except RuntimeError:
+                # イベントループがすでに閉じている。プロセスは終わりかけている
+                return
+            if not self._stop.wait(self.grace):
+                logger.error(f"The scan did not stop within {self.grace} seconds; forcing exit.")
+                _force_exit(EXIT_JOB_LOST)
+            return
+
+
+def _acquire_job(store: SQLiteStateStore, profile: str) -> str:
+    """スキャンのジョブを確保して ID を返す。
+
+    環境変数 ``WCM_JOB_ID`` があれば（正本サーバーが起動した場合）、そのジョブを引き継ぐ（引き継げなければ
+    ``JobNotOwnedError``、終了コード 83）。なければ（直接起動）、``cli`` として登録する（すでに実行中なら
+    ``ScanAlreadyRunningError``、終了コード 82）。
+    """
+    env_job_id = os.environ.get(JOB_ID_ENV)
+    if env_job_id:
+        job = store.adopt_job(env_job_id, profile)
+        logger.info(f"Adopted scan job '{job['id']}' started by the Web API.")
+    else:
+        job = store.try_create_running_job(profile, "cli")
+        logger.info(f"Registered scan job '{job['id']}' (direct run).")
+    return str(job["id"])
+
+
+def _require_job_running(store: SQLiteStateStore, job_id: str) -> None:
+    """ジョブが running でなければ ``JobLostError``。メールを送る直前に確かめる。"""
+    if not store.is_job_running(job_id):
+        raise JobLostError(job_id)
+
+
+def _finish_job(
+    store: SQLiteStateStore, job_id: str, status: str, exit_code: int | None, error_message: str, summary: dict | None
+) -> None:
+    """ジョブを終える。すでに終わっていても（failed にされた、取り消された）エラーにしない。"""
+    try:
+        updated = store.finish_job_if_running(
+            job_id, status, exit_code=exit_code, error_message=error_message, summary=summary
+        )
+    except Exception:  # noqa: BLE001 - ジョブの記録の失敗で、元の例外・終了コードを隠さない
+        logger.exception(f"Could not finish scan job '{job_id}'.")
+        return
+    if updated:
+        logger.info(f"Scan job '{job_id}' finished: {status}.")
+    else:
+        logger.info(f"Scan job '{job_id}' was already finished; its record was left as it is.")
+
+
 async def main() -> None:
     # 使い方: python web-cheackerV3.py [ユーザー名]（省略時は jav）
     profile = sys.argv[1] if len(sys.argv) > 1 else "jav"
@@ -565,18 +689,60 @@ async def main() -> None:
     config = user.config
     notification_manager = NotificationManager(user)
 
-    # 実行ごとに隔離された一時フォルダを作成する（設定値のパスは削除対象にしない）
-    temp_dir = tempfile.mkdtemp(prefix="wcm_temp_")
+    import_result = store.import_url_file_once(profile, user.data_file_path)
+    if import_result.status == "imported":
+        logger.info(
+            f"Imported legacy URL file: inserted={import_result.inserted}, updated={import_result.updated}, "
+            f"kept={import_result.kept}, skipped={import_result.skipped_invalid}, "
+            f"renamed_to={import_result.renamed_to}"
+        )
 
+    # スキャンの前に、ジョブを確保する（ADR-004 2.6）。すでに実行中なら終了コード 82、引き継げなければ 83
+    job_id = _acquire_job(store, profile)
+    current_task = asyncio.current_task()
+    assert current_task is not None
+    heartbeat = JobHeartbeat(store, job_id, asyncio.get_running_loop(), current_task)
+    heartbeat.start()
+
+    # 終わり方の既定は「中断」。KeyboardInterrupt・取り消し・強制終了でも、finally でジョブを failed にする
+    status, exit_code, error_message = "failed", None, "Scan interrupted."
+    summary: dict | None = None
     try:
-        import_result = store.import_url_file_once(profile, user.data_file_path)
-        if import_result.status == "imported":
-            logger.info(
-                f"Imported legacy URL file: inserted={import_result.inserted}, updated={import_result.updated}, "
-                f"kept={import_result.kept}, skipped={import_result.skipped_invalid}, "
-                f"renamed_to={import_result.renamed_to}"
-            )
-        data_manager = DataManager(store, profile)
+        # 実行ごとに隔離された一時フォルダを作成する（設定値のパスは削除対象にしない）
+        temp_dir = tempfile.mkdtemp(prefix="wcm_temp_")
+        await _scan(store, profile, job_id, user, config, notification_manager, temp_dir)
+        status, exit_code, error_message = "succeeded", 0, ""
+        # 件数は、CLI が URL 一覧から数える
+        summary = {"url_count": len(store.list_urls(profile))}
+    except asyncio.CancelledError:
+        if heartbeat.lost:
+            # ジョブを失ったための取り消し。スキャン結果の保存とメールをせずに、終了コード 83 で終わる
+            error_message = "Scan job was lost (cancelled or timed out)."
+            raise JobLostError(job_id) from None
+        raise
+    except JobLostError:
+        error_message = "Scan job was lost (cancelled or timed out)."
+        raise
+    except Exception as e:
+        exit_code, error_message = 1, f"Scan failed ({type(e).__name__})."
+        raise
+    finally:
+        heartbeat.stop()
+        _finish_job(store, job_id, status, exit_code, error_message, summary)
+
+
+async def _scan(
+    store: SQLiteStateStore,
+    profile: str,
+    job_id: str,
+    user: User,
+    config: dict,
+    notification_manager: NotificationManager,
+    temp_dir: str,
+) -> None:
+    """スキャン本体。結果の保存はジョブの ID を付けて行い、メールを送る直前にジョブが running かを確かめる。"""
+    try:
+        data_manager = DataManager(store, profile, job_id)
         error_list: list[list[Any]] = []
 
         # 同時実行数を設定から取得
@@ -643,6 +809,8 @@ async def main() -> None:
         data_manager.save_data()
 
         # --- 通知処理 ---
+        # メールを送る直前に、ジョブが running か確かめる。取り消された・時間切れのときは送らない（終了コード 83）
+        _require_job_running(store, job_id)
         await notification_manager.send_update_notification(diff_urls, email_image_list)
 
         if error_list:
@@ -650,6 +818,7 @@ async def main() -> None:
             for error_msg in error_list:
                 logger.warning(error_msg)
 
+        _require_job_running(store, job_id)
         notification_manager.send_error_notification(error_list)
 
         logger.info(f"{data_manager.df}")
@@ -661,8 +830,27 @@ async def main() -> None:
 if __name__ == "__main__":
     try:
         asyncio.run(main())
-    except (SchemaError, UrlFileUnreadableError, ConfigFileUnreadableError) as exc:
-        # DB のスキーマの版が古い、または URL・設定の取り込み元ファイルが読めない。見分けやすい終了コードで終わる
-        logger.error(str(exc))
-        print(f"エラー: {exc}", file=sys.stderr)
+    except (
+        SchemaError,
+        UrlFileUnreadableError,
+        ConfigFileUnreadableError,
+        ScanAlreadyRunningError,
+        JobNotOwnedError,
+        JobLostError,
+    ) as exc:
+        # DB のスキーマの版が古い、取り込み元ファイルが読めない、すでに実行中、ジョブを失った。
+        # 見分けやすい終了コードで終わる（一覧は storage/exit_codes.py）
+        if isinstance(exc, ScanAlreadyRunningError):
+            message = f"このプロファイルのスキャンはすでに実行中です（実行中のジョブの ID: {exc.job_id}）。"
+        elif isinstance(exc, JobNotOwnedError):
+            message = f"スキャンのジョブを引き継げませんでした（ジョブの ID: {exc.job_id}）。{exc}"
+        elif isinstance(exc, JobLostError):
+            message = (
+                f"スキャンのジョブを失いました（ジョブの ID: {exc.job_id}）。"
+                "取り消されたか、時間切れで終了されたため、結果の保存とメールの送信をせずに終わります。"
+            )
+        else:
+            message = str(exc)
+        logger.error(message)
+        print(f"エラー: {message}", file=sys.stderr)
         raise SystemExit(exc.exit_code) from exc

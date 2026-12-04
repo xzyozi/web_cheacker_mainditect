@@ -16,10 +16,8 @@ import sqlite3
 import time
 from typing import Literal
 
-# 古い DB・互換でない DB・実行中ジョブで止まったときの終了コード（OS のタスクの記録で見分けるため）
-EXIT_MIGRATION_REQUIRED = 78
-EXIT_SCHEMA_INCOMPATIBLE = 79
-EXIT_MIGRATION_BLOCKED = 80
+# 古い DB・互換でない DB・実行中ジョブで止まったときの終了コード（一覧は exit_codes.py）
+from .exit_codes import EXIT_MIGRATION_BLOCKED, EXIT_MIGRATION_REQUIRED, EXIT_SCHEMA_INCOMPATIBLE
 
 MIGRATE_COMMAND = "python -m storage.migrate_cli"
 
@@ -171,7 +169,27 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=4,
+        description=(
+            "scan_jobs に生きていることを示す時刻の列 heartbeat_at と、同じプロファイルの未終了のジョブを1件に限る"
+            "部分一意インデックス idx_scan_jobs_active_profile を追加する"
+        ),
+        # 前の版（版 3）のコードは heartbeat_at を読み書きせず、登録は列を明記した INSERT で、登録の前に未終了のジョブが
+        # ないことを確かめるため、列とインデックスがあっても動く。前の版の起動時の一括 failed は履歴を変えるだけで、
+        # データは失われない。前の版でも使えるため、印は 3 のまま上げない（WCM-DS-001 の 11.4）
+        min_compatible_version=3,
+        statements=(
+            "ALTER TABLE scan_jobs ADD COLUMN heartbeat_at TEXT",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_scan_jobs_active_profile "
+            "ON scan_jobs (profile) WHERE status IN ('queued', 'running')",
+        ),
+    ),
 )
+
+# 同じプロファイルの未終了のジョブを1件に限る部分一意インデックスを足した版。これより前の DB には、
+# 同じプロファイルの未終了のジョブが複数ある場合があり、インデックスを作れない
+ACTIVE_JOB_INDEX_VERSION = 4
 
 SCHEMA_VERSION = MIGRATIONS[-1].version
 
@@ -214,16 +232,25 @@ class MigrationBlockedError(SchemaError):
 
     exit_code = EXIT_MIGRATION_BLOCKED
 
-    def __init__(self, db_path: Path, running_jobs: list[dict[str, str]]) -> None:
+    def __init__(self, db_path: Path, running_jobs: list[dict[str, str]], *, duplicate: bool = False) -> None:
         self.db_path = db_path
         self.running_jobs = running_jobs
         listed = "、".join(f"{j['id']}（{j['profile']}、{j['status']}、開始 {j['started_at']}）" for j in running_jobs)
-        super().__init__(
-            f"未終了のスキャンジョブが {len(running_jobs)} 件あります: {listed}。"
-            "前の版の記録には生きていることを示す時刻がなく、動いているかを判定できません。"
-            "動いていないことを確かめたうえで、--confirm-fail-running-jobs を付けて再実行してください"
-            "（これらのジョブを failed にして移行します）。"
-        )
+        if duplicate:
+            message = (
+                f"同じプロファイルに未終了のスキャンジョブが複数あります（{len(running_jobs)} 件）: {listed}。"
+                "未終了のジョブを1件に限るインデックスを作れません。動いているジョブがないことを確かめたうえで、"
+                "--confirm-fail-running-jobs を付けて再実行してください"
+                "（プロファイルごとに最も新しい1件を残し、古いジョブを failed にして移行します）。"
+            )
+        else:
+            message = (
+                f"未終了のスキャンジョブが {len(running_jobs)} 件あります: {listed}。"
+                "前の版の記録には生きていることを示す時刻がなく、動いているかを判定できません。"
+                "動いていないことを確かめたうえで、--confirm-fail-running-jobs を付けて再実行してください"
+                "（これらのジョブを failed にして移行します）。"
+            )
+        super().__init__(message)
 
 
 @dataclass(frozen=True)
@@ -257,6 +284,8 @@ class MigrationReport:
     blocked: bool = False
     applied: list[str] = field(default_factory=list)
     running_jobs: list[dict[str, str]] = field(default_factory=list)
+    # running_jobs の意味。all: 版 0 の未終了のジョブすべて、duplicate: 同じプロファイルに未終了のジョブが複数ある分
+    running_jobs_kind: Literal["", "all", "duplicate"] = ""
     failed_jobs: int = 0
     min_compatible_version: int | None = None
     backup_path: Path | None = None
@@ -406,6 +435,27 @@ def _list_unfinished_jobs(conn: sqlite3.Connection) -> list[dict[str, str]]:
     return [{"id": r[0], "profile": r[1], "status": r[2], "started_at": r[3]} for r in rows]
 
 
+def _list_duplicate_unfinished_jobs(conn: sqlite3.Connection) -> tuple[list[dict[str, str]], list[str]]:
+    """同じプロファイルに未終了のジョブが2件以上ある分を返す。
+
+    戻り値は (対象のプロファイルの未終了のジョブの一覧, failed にするジョブの ID)。
+    failed にするのは、プロファイルごとに最も新しい1件を除いた分（開始が同じなら ID が大きい方を残す）。
+    """
+    jobs = _list_unfinished_jobs(conn)
+    by_profile: dict[str, list[dict[str, str]]] = {}
+    for job in jobs:
+        by_profile.setdefault(job["profile"], []).append(job)
+    listed: list[dict[str, str]] = []
+    to_fail: list[str] = []
+    for profile_jobs in by_profile.values():
+        if len(profile_jobs) < 2:
+            continue
+        ordered = sorted(profile_jobs, key=lambda j: (j["started_at"], j["id"]))
+        listed.extend(ordered)
+        to_fail.extend(j["id"] for j in ordered[:-1])
+    return listed, to_fail
+
+
 def _backup_database(db_path: Path, now: datetime) -> Path:
     """別の接続から ``Connection.backup`` で、DB と同じディレクトリへバックアップを取る。"""
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
@@ -457,26 +507,53 @@ def _migrate_locked(
 
     # 前の版（スキーマの版 0）の記録には、生きていることを示す時刻がない。
     # 動いているかを判定できないため、運用者に確かめてもらう
+    duplicate_to_fail: list[str] = []
     if decision.from_version == 0 and not created:
         report.running_jobs = _list_unfinished_jobs(conn)
+        report.running_jobs_kind = "all"
+    elif not created and decision.from_version < ACTIVE_JOB_INDEX_VERSION:
+        # 同じプロファイルに未終了のジョブが複数あると、未終了のジョブを1件に限るインデックスを作れない
+        report.running_jobs, duplicate_to_fail = _list_duplicate_unfinished_jobs(conn)
+        report.running_jobs_kind = "duplicate" if report.running_jobs else ""
     if report.running_jobs and not confirm_fail_running_jobs:
         if not dry_run:
-            raise MigrationBlockedError(db_path, report.running_jobs)
+            raise MigrationBlockedError(db_path, report.running_jobs, duplicate=report.running_jobs_kind == "duplicate")
         report.blocked = True
 
     if not dry_run and not created:
         report.backup_path = _backup_database(db_path, now)
 
     if report.running_jobs and confirm_fail_running_jobs:
-        failed = conn.execute(
-            "UPDATE scan_jobs SET status = 'failed', finished_at = ?, error_message = ? "
-            "WHERE status IN ('queued', 'running')",
-            (
-                now.isoformat().replace("+00:00", "Z"),
-                "スキーマの移行のとき、運用者の確認のうえで、動いていないとみなして終了した",
-            ),
+        finished_at = now.isoformat().replace("+00:00", "Z")
+        if report.running_jobs_kind == "duplicate":
+            for job_id in duplicate_to_fail:
+                conn.execute(
+                    "UPDATE scan_jobs SET status = 'failed', finished_at = ?, error_message = ? "
+                    "WHERE id = ? AND status IN ('queued', 'running')",
+                    (
+                        finished_at,
+                        "スキーマの移行のとき、同じプロファイルの未終了のジョブが複数あり、運用者の確認のうえで古い方を終了した",
+                        job_id,
+                    ),
+                )
+            report.failed_jobs = len(duplicate_to_fail)
+        else:
+            failed = conn.execute(
+                "UPDATE scan_jobs SET status = 'failed', finished_at = ?, error_message = ? "
+                "WHERE status IN ('queued', 'running')",
+                (finished_at, "スキーマの移行のとき、運用者の確認のうえで、動いていないとみなして終了した"),
+            )
+            report.failed_jobs = failed.rowcount
+
+    if report.blocked:
+        # ドライランで確認が要る場合。実際に流すと、重複した未終了のジョブでインデックスを作れず失敗するため、
+        # 流さずに行う予定の移行の一覧だけを示す
+        pending = [m for m in MIGRATIONS if m.version > decision.from_version]
+        report.applied = [f"版 {m.version}: {m.description}" for m in pending]
+        report.min_compatible_version = max(
+            [state.min_compatible_version or 0, *(m.min_compatible_version for m in pending)]
         )
-        report.failed_jobs = failed.rowcount
+        return report
 
     if created:
         applied, report.min_compatible_version = _create_latest_schema(conn)

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import closing
 import copy
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
@@ -29,9 +29,16 @@ from .app_config import (
     validate_profile_name,
     validate_section,
 )
+from .exit_codes import EXIT_JOB_LOST, EXIT_SCAN_ALREADY_RUNNING, EXIT_URL_FILE_UNREADABLE
 from .migration import ensure_database
 
 logger = logging.getLogger(__name__)
+
+# スキャンのジョブの、生きていることを示す時刻の更新間隔と時間切れ（ADR-004 2.6）。テストで差し替えられるよう、
+# モジュールの定数にし、使う側は呼び出しのたびに読む
+JOB_HEARTBEAT_INTERVAL_SECONDS = 30.0
+JOB_TTL_SECONDS = 180.0
+_STALE_JOB_REASON = "Scan job timed out: no heartbeat from the scan process."
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -46,7 +53,7 @@ _SCAN_TEXT_FIELDS = (
     "image_filename",
 )
 
-URL_FILE_UNREADABLE_EXIT_CODE = 81
+URL_FILE_UNREADABLE_EXIT_CODE = EXIT_URL_FILE_UNREADABLE
 
 
 class UrlFileUnreadableError(RuntimeError):
@@ -299,9 +306,32 @@ class DuplicateUrlError(ValueError):
 class ScanAlreadyRunningError(RuntimeError):
     """同一プロファイルでスキャンジョブが既に実行中の場合に送出される。"""
 
+    exit_code = EXIT_SCAN_ALREADY_RUNNING
+
     def __init__(self, job_id: str) -> None:
         self.job_id = job_id
         super().__init__(f"Scan job '{job_id}' is already running for this profile.")
+
+
+class JobNotOwnedError(RuntimeError):
+    """``adopt_job`` で、ジョブが存在しない・プロファイルが違う・``running`` でない場合に送出される。"""
+
+    exit_code = EXIT_JOB_LOST
+
+    def __init__(self, job_id: str, reason: str) -> None:
+        self.job_id = job_id
+        self.reason = reason
+        super().__init__(f"Scan job '{job_id}' cannot be adopted: {reason}.")
+
+
+class JobLostError(RuntimeError):
+    """持っているはずのジョブが ``running`` でなくなっていた場合に送出される（取り消された、時間切れ）。"""
+
+    exit_code = EXIT_JOB_LOST
+
+    def __init__(self, job_id: str) -> None:
+        self.job_id = job_id
+        super().__init__(f"Scan job '{job_id}' is no longer running.")
 
 
 def atomic_write_text(target: Path, content: str, encoding: str = "utf-8") -> None:
@@ -328,6 +358,11 @@ def atomic_write_text(target: Path, content: str, encoding: str = "utf-8") -> No
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _iso_z(moment: datetime) -> str:
+    """ジョブの時刻の書式。マイクロ秒を常に付け、文字列の比較が時刻の順になるようにする（時間切れの判定に使う）。"""
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def validate_http_url(url: str) -> str:
@@ -383,6 +418,7 @@ def _normalize_job(row: sqlite3.Row) -> dict[str, Any]:
         "status": row["status"],
         "trigger_source": row["trigger_source"],
         "started_at": row["started_at"],
+        "heartbeat_at": row["heartbeat_at"],
         "finished_at": row["finished_at"],
         "exit_code": row["exit_code"],
         "error_message": row["error_message"],
@@ -480,7 +516,9 @@ def _room_key_dict(room_key: str, state: dict[str, Any]) -> dict[str, Any]:
 class SQLiteStateStore:
     """URL 状態一覧・スキャンジョブ履歴を管理する SQLite ストア。"""
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, *, clock: Callable[[], datetime] | None = None) -> None:
+        """``clock`` はジョブの時刻に使う現在時刻（UTC）。テストで固定の時刻を入れるために差し替える。"""
+        self._clock: Callable[[], datetime] = clock if clock is not None else lambda: datetime.now(timezone.utc)
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
@@ -815,18 +853,29 @@ class SQLiteStateStore:
         result.renamed_to = _rename_imported_file(path)
         return result
 
-    def update_scan_results(self, profile: str, updates: list[dict[str, Any]]) -> int:
+    def update_scan_results(self, profile: str, updates: list[dict[str, Any]], job_id: str | None = None) -> int:
         """スキャン結果の項目だけを、URL の行（id）ごとに更新する。更新した行数を返す。
 
         行ごとの更新なので、スキャン中に追加された URL は残り、削除された URL は戻らない（#115）。
         すでに削除された行は更新しない。``url`` を含む場合は、リダイレクトや最新ページ追従による URL の変更を反映する。
+
+        ``job_id`` を渡したときは、同じ ``BEGIN IMMEDIATE`` の中で、
+        そのジョブが ``running`` であることを確かめてから書く。
+        ``running`` でなければ（取り消された、時間切れで failed にされた）何も書かず ``JobLostError`` を送出する。
+        更新が空でも確かめる（ジョブを失ったことを呼び出し側に伝えるため）。
         """
-        if not updates:
+        if not updates and job_id is None:
             return 0
         changed = 0
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                if job_id is not None:
+                    running = conn.execute(
+                        "SELECT 1 FROM scan_jobs WHERE id = ? AND status = 'running'", (job_id,)
+                    ).fetchone()
+                    if running is None:
+                        raise JobLostError(job_id)
                 for update in updates:
                     changed += self._update_scan_row(conn, profile, update)
                 conn.execute("COMMIT")
@@ -932,13 +981,49 @@ class SQLiteStateStore:
             cursor = conn.execute("DELETE FROM urls WHERE profile = ? AND url = ?", (profile, url))
         return cursor.rowcount > 0
 
+    # ------------------------------------------------------------------
+    # スキャンのジョブの持ち主（ADR-004 2.6、#117 D-5）
+    # ------------------------------------------------------------------
+
+    def _now(self) -> datetime:
+        return self._clock()
+
+    def _fail_stale_in_transaction(
+        self,
+        conn: sqlite3.Connection,
+        ttl_seconds: float,
+        reason: str,
+        profile: str | None = None,
+    ) -> int:
+        """時間切れの未終了のジョブを、条件付きの UPDATE で failed にする。呼び出し側のトランザクションの中で使う。
+
+        時間切れは「COALESCE(heartbeat_at, started_at) が TTL より古い」で、同じ UPDATE の WHERE で確かめる。
+        確かめと更新のあいだに生きていることを示す時刻が更新されたジョブは、対象にならない。
+        """
+        now = self._now()
+        cutoff = _iso_z(now - timedelta(seconds=ttl_seconds))
+        sql = (
+            "UPDATE scan_jobs SET status = 'failed', finished_at = ?, error_message = ? "
+            "WHERE status IN ('queued', 'running') AND COALESCE(heartbeat_at, started_at) < ?"
+        )
+        params: list[Any] = [_iso_z(now), reason, cutoff]
+        if profile is not None:
+            sql += " AND profile = ?"
+            params.append(profile)
+        return conn.execute(sql, params).rowcount
+
     def try_create_running_job(self, profile: str, trigger_source: str = "web") -> dict[str, Any]:
-        """同一プロファイルで実行中ジョブが無いことを検査した上で新しい実行ジョブを登録する。"""
+        """同一プロファイルで実行中ジョブが無いことを検査した上で新しい実行ジョブを登録する。
+
+        同じ ``BEGIN IMMEDIATE`` の中で、まずこのプロファイルの時間切れのジョブを failed にし、
+        そのあとで未終了のジョブの有無を確かめる。登録する行には ``heartbeat_at`` を現在時刻で入れる。
+        ``trigger_source`` は ``web`` か ``cli``。
+        """
         job_id = str(uuid.uuid4())
-        now = _utc_now_iso()
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                self._fail_stale_in_transaction(conn, JOB_TTL_SECONDS, _STALE_JOB_REASON, profile=profile)
                 active = conn.execute(
                     "SELECT id FROM scan_jobs WHERE profile = ? AND status IN ('queued', 'running') LIMIT 1",
                     (profile,),
@@ -946,12 +1031,13 @@ class SQLiteStateStore:
                 if active is not None:
                     raise ScanAlreadyRunningError(str(active["id"]))
 
+                now = _iso_z(self._now())
                 conn.execute(
                     """
-                    INSERT INTO scan_jobs (id, profile, status, trigger_source, started_at)
-                    VALUES (?, ?, 'running', ?, ?)
+                    INSERT INTO scan_jobs (id, profile, status, trigger_source, started_at, heartbeat_at)
+                    VALUES (?, ?, 'running', ?, ?, ?)
                     """,
-                    (job_id, profile, trigger_source, now),
+                    (job_id, profile, trigger_source, now, now),
                 )
                 row = conn.execute("SELECT * FROM scan_jobs WHERE id = ?", (job_id,)).fetchone()
                 conn.execute("COMMIT")
@@ -961,22 +1047,68 @@ class SQLiteStateStore:
         assert row is not None
         return _normalize_job(row)
 
-    def fail_interrupted_jobs(
+    def adopt_job(self, job_id: str, profile: str) -> dict[str, Any]:
+        """正本サーバーが登録したジョブを、スキャンの CLI が引き継ぐ。
+
+        ジョブが存在し、プロファイルが一致し、``running`` のときだけ ``heartbeat_at`` を更新して成功する。
+        それ以外は ``JobNotOwnedError``。
+        """
+        with closing(self._connect()) as conn:
+            updated = conn.execute(
+                "UPDATE scan_jobs SET heartbeat_at = ? WHERE id = ? AND profile = ? AND status = 'running'",
+                (_iso_z(self._now()), job_id, profile),
+            ).rowcount
+            row = conn.execute("SELECT * FROM scan_jobs WHERE id = ?", (job_id,)).fetchone()
+        if updated == 0 or row is None:
+            if row is None:
+                reason = "the job does not exist"
+            elif row["profile"] != profile:
+                reason = "the job belongs to another profile"
+            else:
+                reason = f"the job is {row['status']}, not running"
+            raise JobNotOwnedError(job_id, reason)
+        return _normalize_job(row)
+
+    def touch_job(self, job_id: str) -> bool:
+        """生きていることを示す時刻を更新する。更新できたら True、``running`` でなければ False（ジョブを失った）。"""
+        with closing(self._connect()) as conn:
+            cursor = conn.execute(
+                "UPDATE scan_jobs SET heartbeat_at = ? WHERE id = ? AND status = 'running'",
+                (_iso_z(self._now()), job_id),
+            )
+        return cursor.rowcount > 0
+
+    def fail_stale_jobs(self, ttl_seconds: float | None = None, reason: str = _STALE_JOB_REASON) -> int:
+        """全プロファイルの時間切れの未終了のジョブを failed にし、更新した件数を返す。"""
+        ttl = JOB_TTL_SECONDS if ttl_seconds is None else ttl_seconds
+        with closing(self._connect()) as conn:
+            return self._fail_stale_in_transaction(conn, ttl, reason)
+
+    def finish_job_if_running(
         self,
-        reason: str = "Scan job interrupted by server restart or unexpected termination.",
-    ) -> int:
-        """起動時リカバリとして未終了（queued / running）のジョブを failed へ更新する。"""
-        now = _utc_now_iso()
-        with self._connect() as conn:
+        job_id: str,
+        status: str,
+        exit_code: int | None = None,
+        error_message: str = "",
+        summary: dict[str, Any] | None = None,
+    ) -> bool:
+        """未終了のジョブだけを、条件付きの UPDATE で終了状態にする。更新したら True。
+
+        すでに終わっているジョブ（failed にされた、取り消された、など）は上書きせず False を返す。
+        """
+        if status not in ("succeeded", "failed"):
+            raise ValueError(f"Invalid finished job status: {status}")
+        summary_json = json.dumps(summary or {}, ensure_ascii=False)
+        with closing(self._connect()) as conn:
             cursor = conn.execute(
                 """
                 UPDATE scan_jobs
-                SET status = 'failed', finished_at = ?, error_message = ?
-                WHERE status IN ('queued', 'running')
+                SET status = ?, finished_at = ?, exit_code = ?, error_message = ?, summary_json = ?
+                WHERE id = ? AND status IN ('queued', 'running')
                 """,
-                (now, reason),
+                (status, _iso_z(self._now()), exit_code, error_message, summary_json, job_id),
             )
-        return cursor.rowcount
+        return cursor.rowcount > 0
 
     def finish_job(
         self,
@@ -986,22 +1118,31 @@ class SQLiteStateStore:
         error_message: str = "",
         summary: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        """実行中ジョブを終了状態へ更新する。"""
-        if status not in ("succeeded", "failed"):
-            raise ValueError(f"Invalid finished job status: {status}")
-        now = _utc_now_iso()
-        summary_json = json.dumps(summary or {}, ensure_ascii=False)
-        with self._connect() as conn:
-            conn.execute(
-                """
-                UPDATE scan_jobs
-                SET status = ?, finished_at = ?, exit_code = ?, error_message = ?, summary_json = ?
-                WHERE id = ?
-                """,
-                (status, now, exit_code, error_message, summary_json, job_id),
+        """未終了のジョブを終了状態へ更新し、今のジョブを返す。終わっているジョブは上書きしない。
+
+        更新したかどうかを知りたいときは ``finish_job_if_running`` を使う。
+        """
+        self.finish_job_if_running(job_id, status, exit_code, error_message, summary)
+        return self.get_job(job_id)
+
+    def cancel_job(self, job_id: str, reason: str = "Scan job cancelled by operator.") -> bool:
+        """未終了のジョブだけを、条件付きの UPDATE で failed にする。更新できたら True。
+
+        持ち主のスキャンの CLI は、次の ``touch_job`` が False を返して気づき、結果を保存せずに終わる。
+        """
+        with closing(self._connect()) as conn:
+            cursor = conn.execute(
+                "UPDATE scan_jobs SET status = 'failed', finished_at = ?, error_message = ? "
+                "WHERE id = ? AND status IN ('queued', 'running')",
+                (_iso_z(self._now()), reason, job_id),
             )
-            row = conn.execute("SELECT * FROM scan_jobs WHERE id = ?", (job_id,)).fetchone()
-        return _normalize_job(row) if row is not None else None
+        return cursor.rowcount > 0
+
+    def is_job_running(self, job_id: str) -> bool:
+        """ジョブが ``running`` か。"""
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT 1 FROM scan_jobs WHERE id = ? AND status = 'running'", (job_id,)).fetchone()
+        return row is not None
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         """ジョブ ID からジョブ情報を返す。"""

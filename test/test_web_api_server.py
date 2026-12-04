@@ -211,14 +211,18 @@ async def test_scan_trigger_prevents_concurrent_runs_and_keeps_urls_edited_durin
     release = asyncio.Event()
     db_path = base / "data" / "web_cheacker.db"
 
-    async def fake_runner(profile: str) -> int:
+    async def fake_runner(profile: str, job_id: str) -> int:
         assert profile == "jav"
         started.set()
         await release.wait()
-        # スキャンの CLI が、スキャン結果の項目だけを URL の行ごとに DB へ書くことを模擬する
+        # スキャンの CLI が、ジョブを引き継ぎ、結果を URL の行ごとに DB へ書き、自分でジョブを終えることを模擬する
         store = SQLiteStateStore(db_path)
+        store.adopt_job(job_id, profile)
         row = store.list_urls(profile)[0]
-        store.update_scan_results(profile, [{"id": row["id"], "result_vl": "after-scan"}])
+        store.update_scan_results(profile, [{"id": row["id"], "result_vl": "after-scan"}], job_id=job_id)
+        store.finish_job_if_running(
+            job_id, "succeeded", exit_code=0, summary={"url_count": len(store.list_urls(profile))}
+        )
         return 0
 
     app = create_app(base_dir=base, db_path=db_path, auth_config=auth, scan_runner=fake_runner)
@@ -269,23 +273,27 @@ async def test_scan_trigger_prevents_concurrent_runs_and_keeps_urls_edited_durin
 
 
 @pytest.mark.asyncio
-async def test_startup_recovers_interrupted_jobs_and_start_scan_handles_task_start_failure(tmp_path, monkeypatch):
+async def test_startup_keeps_unfinished_jobs_and_start_scan_handles_task_start_failure(tmp_path, monkeypatch):
     base = _setup_workspace(tmp_path)
     db_path = base / "data" / "web_cheacker.db"
     pre_store = SQLiteStateStore(db_path)
-    orphan = pre_store.try_create_running_job("jav", trigger_source="web")
+    # 生きている持ち主（スキャンの CLI）がいるジョブ。起動時にまとめて failed にしてはならない（ADR-004 2.6）
+    orphan = pre_store.try_create_running_job("jav", trigger_source="cli")
 
     auth = AuthConfig(static_token="tok-recover")
     headers = {"Authorization": "Bearer tok-recover"}
 
-    async def noop_runner(profile: str) -> int:
+    async def noop_runner(profile: str, job_id: str) -> int:
         return 0
 
     app = create_app(base_dir=base, db_path=db_path, auth_config=auth, scan_runner=noop_runner)
     async with TestClient(TestServer(app)) as client:
-        # 起動時リカバリで orphan ジョブが failed になっており、新規スキャンが可能
         prev = await (await client.get(f"/api/scans/{orphan['id']}", headers=headers)).json()
-        assert prev["job"]["status"] == "failed"
+        assert prev["job"]["status"] == "running"
+        assert (await client.post("/api/profiles/jav/scans", headers=headers)).status == 409
+
+        # 持ち主がジョブを終えたあとは、新規スキャンが可能
+        pre_store.finish_job(orphan["id"], "failed", error_message="owner finished")
 
         # ジョブ登録後にタスクの開始が失敗しても running のまま残留させない
         def broken_task(*args, **kwargs):
@@ -308,7 +316,7 @@ async def test_scan_is_refused_while_legacy_url_file_is_unreadable(tmp_path):
     headers = {"Authorization": "Bearer tok-bad"}
     ran: list[str] = []
 
-    async def runner(profile: str) -> int:
+    async def runner(profile: str, job_id: str) -> int:
         ran.append(profile)
         return 0
 
@@ -525,7 +533,7 @@ async def test_unreadable_profile_config_refuses_scan_but_config_endpoints_still
     headers = {"Authorization": "Bearer tok-badcfg"}
     ran: list[str] = []
 
-    async def runner(profile: str) -> int:
+    async def runner(profile: str, job_id: str) -> int:
         ran.append(profile)
         return 0
 

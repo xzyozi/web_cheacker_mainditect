@@ -289,29 +289,6 @@ def test_try_create_running_job_enforces_single_active_job_per_profile(tmp_path)
     assert len(store.list_jobs("jav")) == 2
 
 
-def test_fail_interrupted_jobs_recovers_running_and_queued_jobs(tmp_path):
-    store = SQLiteStateStore(tmp_path / "state.db")
-    running = store.try_create_running_job("jav", trigger_source="web")
-    with store._connect() as conn:
-        conn.execute(
-            "INSERT INTO scan_jobs (id, profile, status, trigger_source, started_at) VALUES (?, ?, 'queued', 'web', ?)",
-            ("queued-job-1", "other", "2026-11-29T00:00:00Z"),
-        )
-    done = store.try_create_running_job("doneprof", trigger_source="web")
-    store.finish_job(done["id"], status="succeeded", exit_code=0)
-
-    recovered_count = store.fail_interrupted_jobs()
-    assert recovered_count == 2
-
-    assert store.get_job(running["id"])["status"] == "failed"
-    assert store.get_job("queued-job-1")["status"] == "failed"
-    assert store.get_job(done["id"])["status"] == "succeeded"
-
-    # リカバリ後は同じプロファイルで再実行できる
-    restarted = store.try_create_running_job("jav", trigger_source="web")
-    assert restarted["status"] == "running"
-
-
 def test_relay_room_create_get_and_tenant_isolation(tmp_path):
     store = SQLiteStateStore(tmp_path / "state.db")
     assert store.relay_get_room(None, "room-1") is None

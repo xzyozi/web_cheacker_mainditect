@@ -105,7 +105,7 @@ class _LoginRateLimiter:
 STORE_KEY: web.AppKey[SQLiteStateStore] = web.AppKey("sqlite_store", SQLiteStateStore)
 AUTH_KEY: web.AppKey[AuthConfig] = web.AppKey("auth_config", AuthConfig)
 BASE_DIR_KEY: web.AppKey[Path] = web.AppKey("base_dir", Path)
-RUNNER_KEY: web.AppKey[Callable[[str], Awaitable[int]]] = web.AppKey("scan_runner")
+RUNNER_KEY: web.AppKey[Callable[[str, str], Awaitable[int]]] = web.AppKey("scan_runner")
 TASKS_KEY: web.AppKey[_BackgroundTasks] = web.AppKey("background_tasks", _BackgroundTasks)
 LOGIN_LIMITER_KEY: web.AppKey[_LoginRateLimiter] = web.AppKey("login_limiter", _LoginRateLimiter)
 BASE_PATH_KEY: web.AppKey[str] = web.AppKey("base_path", str)
@@ -203,10 +203,23 @@ def _resolve_safe_child(parent_dir: Path, filename: str) -> Path | None:
     return target
 
 
-async def _default_subprocess_runner(base_dir: Path, profile: str, db_path: Path | None = None) -> int:
+# 正本サーバーの停止のとき、起動したスキャンの CLI が終わるのを待つ時間。過ぎたら強制的に終わらせる
+RUNNER_TERMINATE_WAIT_SECONDS = 10.0
+
+
+async def _default_subprocess_runner(base_dir: Path, profile: str, job_id: str, db_path: Path | None = None) -> int:
+    """スキャンの CLI をプロセスとして起動し、終了コードを返す。
+
+    登録したジョブの ID を環境変数 ``WCM_JOB_ID`` で渡す（CLI がそのジョブを引き継ぐ）。引数はプロファイル名だけ。
+    取り消され（サーバーの停止）たら、CLI を ``terminate`` し、``RUNNER_TERMINATE_WAIT_SECONDS`` 待って、
+    終わらなければ ``kill`` してから、取り消しを再送出する。Windows の ``terminate`` は強制終了で、CLI の
+    ``finally`` は動かない。ジョブは、呼び出し元（``_execute_scan_job``）が条件付きで failed にする。
+    """
     script_path = base_dir / "src" / "web-cheackerV3.py"
-    # スキャンの CLI が、このサーバーと同じ DB を使うようにする
-    env = {**os.environ, "WCM_DB_PATH": str(db_path)} if db_path is not None else None
+    # スキャンの CLI が、このサーバーと同じ DB を使い、登録したジョブを引き継ぐようにする
+    env = {**os.environ, "WCM_JOB_ID": job_id}
+    if db_path is not None:
+        env["WCM_DB_PATH"] = str(db_path)
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
         str(script_path),
@@ -214,7 +227,30 @@ async def _default_subprocess_runner(base_dir: Path, profile: str, db_path: Path
         cwd=str(base_dir),
         env=env,
     )
-    return await proc.wait()
+    try:
+        return await proc.wait()
+    except asyncio.CancelledError:
+        await _stop_process(proc)
+        raise
+
+
+async def _stop_process(proc: asyncio.subprocess.Process) -> None:
+    """プロセスを終わらせる。``terminate`` して待ち、終わらなければ ``kill`` する。"""
+    if proc.returncode is not None:
+        return
+    try:
+        proc.terminate()
+    except ProcessLookupError:
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=RUNNER_TERMINATE_WAIT_SECONDS)
+    except asyncio.TimeoutError:
+        logger.warning("Scan process did not stop after terminate; killing it.")
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            return
+        await proc.wait()
 
 
 def _extract_bearer_token(request: web.Request) -> str | None:
@@ -606,38 +642,33 @@ async def _execute_scan_job(
     job_id: str,
     profile: str,
 ) -> None:
+    """スキャンの CLI を起動して待ち、終わったあとにジョブが未終了のときだけ failed にする（ADR-004 2.6）。
+
+    ジョブの持ち主はスキャンの CLI で、成功・失敗は CLI 自身が記録する（件数の集計もしない）。ここでは、CLI が
+    自分で終えられなかった場合（強制終了・起動の失敗・サーバーの停止）だけを、条件付きの更新で片づける。
+    すでに終わっているジョブ（CLI が終えた、取り消された、時間切れ）は上書きされない。
+    """
     store = app[STORE_KEY]
     runner = app[RUNNER_KEY]
-    try:
-        exit_code = await runner(profile)
-        if exit_code == 0:
-            # スキャンの CLI が、スキャン結果を DB へ直接書いている。ここでは件数を数えるだけ
-            urls = await asyncio.to_thread(store.list_urls, profile)
-            await asyncio.to_thread(
-                store.finish_job,
-                job_id,
-                status="succeeded",
-                exit_code=exit_code,
-                summary={"url_count": len(urls)},
-            )
-        else:
-            await asyncio.to_thread(
-                store.finish_job,
-                job_id,
-                status="failed",
-                exit_code=exit_code,
-                error_message=f"Scan process exited with code {exit_code}.",
-            )
-    except asyncio.CancelledError:
+
+    async def _fail_if_unfinished(message: str, exit_code: int | None = None) -> None:
         await asyncio.to_thread(
-            store.finish_job, job_id, status="failed", error_message="Scan job cancelled during shutdown."
+            store.finish_job_if_running, job_id, "failed", exit_code=exit_code, error_message=message
         )
+
+    try:
+        exit_code = await runner(profile, job_id)
+        if exit_code != 0:
+            await _fail_if_unfinished(f"Scan process exited with code {exit_code}.", exit_code)
+        else:
+            await _fail_if_unfinished("Scan process exited without finishing the job.", exit_code)
+    except asyncio.CancelledError:
+        # サーバーの停止。runner が CLI を終わらせている。Windows では CLI の finally が動かないため、ここで片づける
+        await _fail_if_unfinished("Scan job cancelled during server shutdown.")
         raise
     except Exception as e:  # noqa: BLE001 - バックグラウンドジョブ境界: 例外を記録しジョブ状態を failed へ確定する
         logger.exception(f"Unexpected failure running scan job {job_id} for profile '{profile}'")
-        await asyncio.to_thread(
-            store.finish_job, job_id, status="failed", error_message=f"Unexpected error ({type(e).__name__})."
-        )
+        await _fail_if_unfinished(f"Unexpected error ({type(e).__name__}).")
 
 
 async def _handle_start_scan(request: web.Request) -> web.Response:
@@ -690,15 +721,47 @@ async def _handle_list_profile_scans(request: web.Request) -> web.Response:
         return web.json_response({"error": "profile_not_found"}, status=404)
 
     store = request.app[STORE_KEY]
-    return web.json_response({"profile": profile, "jobs": store.list_jobs(profile=profile)})
+
+    def _list() -> list[dict[str, Any]]:
+        # 止まったジョブが running のまま画面に出ないよう、返す前に時間切れのジョブを failed にする
+        store.fail_stale_jobs()
+        return store.list_jobs(profile=profile)
+
+    return web.json_response({"profile": profile, "jobs": await asyncio.to_thread(_list)})
 
 
 async def _handle_get_scan(request: web.Request) -> web.Response:
     job_id = request.match_info["job_id"]
-    job = request.app[STORE_KEY].get_job(job_id)
+    store = request.app[STORE_KEY]
+
+    def _get() -> dict[str, Any] | None:
+        store.fail_stale_jobs()
+        return store.get_job(job_id)
+
+    job = await asyncio.to_thread(_get)
     if job is None:
         return web.json_response({"error": "job_not_found"}, status=404)
     return web.json_response({"job": job})
+
+
+async def _handle_cancel_scan(request: web.Request) -> web.Response:
+    """実行中のジョブを取り消す。DB の更新だけを行い、持ち主の CLI の終了は待たない。
+
+    持ち主の CLI は、次の生きていることを示す時刻の更新で、ジョブを失ったことに気づいて終わる（終了コード 83）。
+    """
+    job_id = request.match_info["job_id"]
+    store = request.app[STORE_KEY]
+
+    def _cancel() -> tuple[bool, dict[str, Any] | None]:
+        cancelled = store.cancel_job(job_id, "Scan job cancelled via the API.")
+        return cancelled, store.get_job(job_id)
+
+    cancelled, job = await asyncio.to_thread(_cancel)
+    if cancelled:
+        return web.json_response({"job": job})
+    if job is None:
+        return web.json_response({"error": "job_not_found"}, status=404)
+    return web.json_response({"error": "job_not_cancellable"}, status=409)
 
 
 async def _parse_json_dict(request: web.Request) -> dict[str, Any]:
@@ -895,7 +958,7 @@ def create_app(
     base_dir: str | Path = ".",
     db_path: str | Path | None = None,
     auth_config: AuthConfig | None = None,
-    scan_runner: Callable[[str], Awaitable[int]] | None = None,
+    scan_runner: Callable[[str, str], Awaitable[int]] | None = None,
     static_dir: str | Path | None = None,
     login_max_attempts: int = 5,
     login_fail_delay: float = 0.5,
@@ -919,13 +982,12 @@ def create_app(
         resolved_relay_upstream = validate_http_url(raw_relay_upstream).rstrip("/")
 
     resolved_db = Path(db_path) if db_path is not None else resolved_base / "data" / "web_cheacker.db"
+    # 起動時に未終了のジョブをまとめて failed にはしない。持ち主のスキャンの CLI が動いている場合があり、
+    # 動いていないジョブは、生きていることを示す時刻の時間切れで failed にする（ADR-004 2.6）
     store = SQLiteStateStore(resolved_db)
-    recovered = store.fail_interrupted_jobs()
-    if recovered:
-        logger.warning(f"Recovered {recovered} interrupted scan job(s) to failed state on startup.")
 
-    async def default_runner(profile: str) -> int:
-        return await _default_subprocess_runner(resolved_base, profile, resolved_db)
+    async def default_runner(profile: str, job_id: str) -> int:
+        return await _default_subprocess_runner(resolved_base, profile, job_id, resolved_db)
 
     app = web.Application(middlewares=[_auth_middleware])
     app[BASE_DIR_KEY] = resolved_base
@@ -963,6 +1025,7 @@ def create_app(
             web.get(f"{p}/api/profiles/{{profile}}/scans", _handle_list_profile_scans),
             web.post(f"{p}/api/profiles/{{profile}}/scans", _handle_start_scan),
             web.get(f"{p}/api/scans/{{job_id}}", _handle_get_scan),
+            web.post(f"{p}/api/scans/{{job_id}}/cancel", _handle_cancel_scan),
             web.get(f"{p}/api/logs", _handle_list_logs),
             web.get(f"{p}/api/logs/{{filename}}", _handle_get_log),
             web.post(f"{p}/api/relay-store/rooms/create", _handle_relay_create_room),
