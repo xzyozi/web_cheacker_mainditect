@@ -5,7 +5,7 @@ document_number: "WCM-BD-001"
 document_role: "normative"
 ssot_scope: "system_architecture"
 status: "draft"
-version: "0.15"
+version: "0.16"
 created_at: "2026-11-24"
 updated_at: "2026-12-07"
 author: "xzyozi"
@@ -250,7 +250,7 @@ flowchart TD
 - **Web 管理画面・API 経由の流れ（`src/web_api/server.py`）**:
   1. 運用者ブラウザが Tailscale 閉域経由で `web/dist/`（SPA）を取得し、パスワードまたは静的トークンで Bearer 認証を行う。
   2. URL 一覧の参照・追加・削除は `SQLiteStateStore` を通じて `urls` テーブルへ反映される（`cheacker_url.json` は書かない）。旧ファイルがあれば、最初の利用時に一度だけ取り込む。
-  3. 設定の取得・保存は `SQLiteStateStore` を通じて `profile_config` テーブルへ反映される（`config.yaml` は書かない）。保存は、変えた節だけを節ごとの版番号付きで送る `PATCH` で行い、版番号が1つでも違えば何も保存せずに 409 を返す。旧来の `PUT` は互換のため残す（非推奨）。
+  3. 設定の取得・保存は `SQLiteStateStore` を通じて `profile_config` テーブルへ反映される（`config.yaml` は書かない）。保存は、変えた節だけを節ごとの版番号付きで送る `PATCH` で行い、版番号が1つでも違えば何も保存せずに 409 を返す。
   4. 手動スキャン起動時は、旧ファイル（`cheacker_url.json`、`config.yaml`）の取り込みを確かめ（読めないファイルがあれば断る）、`scan_jobs` テーブルで同一プロファイルの二重実行を排他したうえで（時間切れのジョブは先に `failed` にする）、`src/web-cheackerV3.py` を、同じ DB を使うよう環境変数 `WCM_DB_PATH` を、登録したジョブを引き継ぐよう環境変数 `WCM_JOB_ID` を渡して、サブプロセスとして非同期実行する。スキャン結果とジョブの終了は CLI が DB へ直接書くため、終了後の再同期は無い。CLI が自分でジョブを終えずに終了したときだけ、正本サーバーが条件付きで `failed` にする。ジョブの一覧・取得の前には、時間切れのジョブを `failed` にする。実行中のジョブは、`POST /api/scans/{job_id}/cancel` で取り消せる。
   5. `VITE_RELAY_URL` が構成された場合は `@ops-ui/kit` の `useControlSync` を介して `@csu/relay` へ接続し、IndexedDB 永続化を伴う同期状態をヘッダに表示する（未設定時は API 直結モードで動作する）。
 
@@ -390,3 +390,4 @@ flowchart TD
 | Rev.0.13 | 2026-12-04 | xzyozi | #117 D-3（ADR-004 2.4）の実装に伴い、プロファイルの設定の正本を SQLite の節ごとの行にし、スキャンの CLI と正本サーバーが同じ一元定義（`config/config_schema.json`）で検査する、プロファイルの `config.yaml` は一度だけ取り込む、保存は版番号付きの `PATCH`、という構成を 2.1、2.2（C-003、C-010、C-011）、3.1、3.2 へ反映。1.4 から D-3 と業務データ表の設定の行を削除 |
 | Rev.0.14 | 2026-12-04 | xzyozi | #117 D-5（ADR-004 2.6）の実装に伴い、スキャンのジョブの持ち主を CLI にした。2.1 の流れ（ジョブの確保と終了、Web からの起動と取り消し）、3.1 の終了コード 82・83、3.2 の排他制御（部分一意インデックス、生きていることを示す時刻と時間切れ、条件付きの更新）と失敗時保全契約（起動時の一括 `failed` の廃止、ジョブを失った CLI の動き）、NFR-004 を改め、1.4 から D-5 を削除。「CLI の直接実行は `scan_jobs` に記録されない」という記述を解消 |
 | Rev.0.15 | 2026-12-07 | xzyozi | #117 D-7（ADR-004 2.4）の実装に伴い、管理用 CLI（C-013）を 2.2 に追加し、3.1 に実行エントリポイントと、設定の変更手段（Web API なしの管理用 CLI）を反映した。1.4 から D-7 を削除 |
+| Rev.0.16 | 2026-12-07 | xzyozi | #117 D-3 の PUT 削除に伴い、3.1 の設定の取得・保存の記述から、非推奨だった `PUT` を除いた（保存は `PATCH` だけ） |

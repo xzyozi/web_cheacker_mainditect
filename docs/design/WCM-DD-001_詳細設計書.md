@@ -5,7 +5,7 @@ document_number: "WCM-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "draft"
-version: "0.16"
+version: "0.18"
 created_at: "2026-11-24"
 updated_at: "2026-12-07"
 author: "xzyozi"
@@ -214,7 +214,6 @@ sequenceDiagram
 | `default_section(section)` | 節のすべての項目を既定値で埋めた辞書（取り込みで、ファイルにない節に使う） |
 | `section_errors(section, value)` / `validate_section(section, value)` | 型（整数は真偽値を含まない、数値は有限）、範囲（両端を含む）、選択肢を検査する。項目の欠けは許し、一元定義にない項目（廃止した項目を含む）は誤りとする。`validate_section` は、誤りがあれば `ConfigValidationError(errors)` |
 | `clean_imported_section(section, value)` | 取り込み用。廃止した項目と一元定義にない項目を捨てて警告にし、型・範囲・選択肢に合わない値は警告だけで残す |
-| `strip_removed_items(section, value)` | 廃止した項目（`screenshot.temporary_dir`、`screenshot.permanent_dir`）を取り除く（互換の PUT 用） |
 | `validate_profile_name(profile)` / `is_valid_profile_name(profile)` | `[A-Za-z0-9_-]{1,64}` で、予約名 `sample` でないこと。不正なら `InvalidProfileError`。`web_api.server._validate_profile_name` と、`SQLiteStateStore` の設定のメソッドが使う |
 
 #### DataManager
@@ -431,7 +430,6 @@ flowchart TD
 | `update_scan_results(profile, updates, job_id=None)` | スキャン結果の項目を、`updates` の各要素の `id`（と `profile`）の行だけ、`BEGIN IMMEDIATE` の中で更新する。更新できる項目は `run_code`、`result_vl`、`updated_datetime`、`full_scan_datetime`、`css_selector_list`、`web_page_type`、`image_filename`、`url`。更新した行数を返す。すでに削除された行は何も更新せず、追加された行には触れない（#115）。`job_id` を渡したときは、同じ `BEGIN IMMEDIATE` の中で、そのジョブが `running` であることを確かめてから書く（`updates` が空でも確かめる）。`job_id` を渡さない呼び出しは、確かめない | `job_id` のジョブが `running` でなければ、何も書かずに `JobLostError`（終了コード 83）。`url` の変更先がすでに別の行にある場合は、`url` の変更だけをやめて他の項目を書く（警告ログ）。不正な `url` は変更を無視する。失敗したときは ROLLBACK |
 | `get_profile_config(profile, common_config_path)` | 節ごとに、`profile_config` の行の値（NULL でなければ。出どころ `profile`）、`common_config_path`（毎回読む）のその節（`common`）、空（`default`）を選び、`ProfileConfig` を返す。各節は値・出どころ・版番号（行が無ければ None）を持つ。全体の出どころは、どれかの節が `profile` なら `profile`、そうでなく `common` の節があれば `common`、無ければ `default`。`config` は出どころが `default` でない節の「節 → 項目」 | 共通の設定が読めない・辞書でないときは、空として扱う（警告ログ）。不正なプロファイル名は `InvalidProfileError` |
 | `save_profile_config(profile, changes, common_config_path)` | `changes` は `{節: ConfigSectionChange(revision, value)}`。値を一元定義で検査してから、1つの `BEGIN IMMEDIATE` の中で、全節の版番号を今の行（無ければ None）と比べ、すべて一致したら、節ごとに `revision_sequence` を1つ進めた番号で行を書く（`value` が None なら、行を消さずに NULL にする）。保存後の `ProfileConfig` を返す | 1つでも違えば何も書かずに `ConfigRevisionConflictError(conflicts)`（衝突した節の今の値・出どころ・版番号）。検査の失敗・許可していない節・空の `changes` は `ConfigValidationError` |
-| `replace_changed_sections(profile, config, common_config_path)` | 非推奨（互換の PUT 用。画面側の次の変更で削除する）。廃止した項目を取り除き、値を検査したうえで、`BEGIN IMMEDIATE` の中で各節を今効いている値と比べ、違う節だけを版番号を確かめずに書く | 検査の失敗は `ConfigValidationError` |
 | `import_config_file_once(profile, yaml_path)` | プロファイルの `config.yaml` を、プロファイルごとに一度だけ取り込む（WCM-DS-001 §11.3）。`config_imports` に記録があれば読まない（残ったファイルは警告）。ファイルが無ければ何も記録しない。ファイルにある節はそのまま、ない節は既定値で、DB に行がある節は残して、行と記録を同じトランザクションで書き、コミットのあと、名前に `.imported` を付ける。結果は `ConfigImportResult`（ファイルから・既定値で・DB を残した節、警告、変更後の名前） | 読めないファイルは `ConfigFileUnreadableError`（終了コード 81）。ファイルも DB も変えない。名前の変更に失敗しても、取り込みは有効（警告ログ） |
 | `count_profile_data(profile)` | プロファイルの `urls`、`scan_jobs`、値を持つ設定の節（`value_json` が NULL でない行）の件数を `ProfileDataSummary` で返す（管理用 CLI の確認の表示に使う） | 不正なプロファイル名は `InvalidProfileError` |
 | `delete_profile_data(profile, *, before_write=None)` | 1つの `BEGIN IMMEDIATE` の中で、時間切れのジョブを `failed` にしたあと、未終了のジョブがないことを確かめ、`before_write` を呼び、`urls` と `scan_jobs`（履歴）の行を消す。設定の節の行は消さず、値を持つ行だけを値 NULL にして、節ごとに `revision_sequence` から新しい版番号を振る（巻き戻さない）。取り込みの記録（`url_imports`、`config_imports`）は残す。消した件数を返す | 未終了のジョブがあれば何も変えずに `ScanAlreadyRunningError`（終了コード 82）。`before_write` の例外でも何も変えない（ROLLBACK） |
@@ -557,12 +555,12 @@ sequenceDiagram
 - **取り消し（`POST /api/scans/{job_id}/cancel`）**: `cancel_job` を呼ぶだけで、持ち主の CLI の終了は待たない。成功は `200 {job}`、ジョブが無ければ `404 job_not_found`、すでに終わっていれば `409 job_not_cancellable`。持ち主の CLI は、次の時刻の更新（最大30秒後）で気づき、結果を保存せず、メールを送らずに、終了コード 83 で終わる。画面からの取り消しの操作は、次の変更で足す。
 - ジョブ登録後のタスク開始等で失敗した場合は、`except Exception` で直ちに `finish_job(status="failed")` を呼び、`running` 状態で取り残されるのを防ぐ。
 
-#### 設定の取得・保存（`_handle_get_config` / `_handle_patch_config` / `_handle_put_config`）
+#### 設定の取得・保存（`_handle_get_config` / `_handle_patch_config`）
 
-- 3つとも、最初に `import_config_file_once` で、プロファイルの `config.yaml` を一度だけ取り込む。読めないファイルは警告ログにとどめ、取得・保存は続ける（スキャン開始だけを断る）。共通の設定は `<base_dir>/users/config.yaml` を毎回読む。`config.yaml` は書かない。
-- 成功の応答（GET・PATCH・PUT）は `{profile, source, config, sections}`。`config` は出どころが `default` でない節の「節 → 項目」、`sections` は `{節: {source, revision}}`（`revision` は、行が無ければ null）、`source` は全体の出どころ（3.11 の `get_profile_config`）。
+- 2つとも、最初に `import_config_file_once` で、プロファイルの `config.yaml` を一度だけ取り込む。読めないファイルは警告ログにとどめ、取得・保存は続ける（スキャン開始だけを断る）。共通の設定は `<base_dir>/users/config.yaml` を毎回読む。`config.yaml` は書かない。
+- 成功の応答（GET・PATCH）は `{profile, source, config, sections}`。`config` は出どころが `default` でない節の「節 → 項目」、`sections` は `{節: {source, revision}}`（`revision` は、行が無ければ null）、`source` は全体の出どころ（3.11 の `get_profile_config`）。
 - **PATCH の本文**: `{"sections": {"<節>": {"revision": 整数|null, "value": 辞書|null}, ...}}`。`sections` が空・オブジェクトでない（`400 invalid_payload`）、許可していない節（`400 unsupported_config_section`）、`revision` か `value` の欠落（`400 invalid_section_payload`）、`revision` が整数でも null でもない（真偽値を含む。`400 invalid_revision`）、`value` が辞書でも null でもない（`400 invalid_section_type`）、値の検査の失敗（`400 invalid_config_value`、`details` に理由の一覧）では、何も保存しない。版番号が1つでも違えば、何も保存せずに `409 {"error": "revision_conflict", "profile", "sections": {節: {value, source, revision}}}`（衝突した節の今の状態）を返す。
-- **PUT（非推奨）**: 互換のため残し、画面が PATCH に移る次の変更で削除する。本文は `{config}` または直下のオブジェクト。古い画面が送る `screenshot.temporary_dir` などの廃止した項目を取り除いてから、各節を今効いている値と比べ、違う節だけを、版番号を確かめずに書く。許可していない節・辞書でない節・値の検査の失敗は 400。
+- **PUT**: 提供しない。`PUT /api/profiles/{profile}/config` はルートがなく、`405` を返す（何も保存しない）。
 
 #### ログ末尾読取（`_read_log_tail`）と静的SPA配信（`_make_static_handler`）
 
@@ -582,7 +580,6 @@ sequenceDiagram
 | `DELETE /api/profiles/{profile}/urls`                                                                                                                                 |                           必須                           | クエリ `url`                               | `200 {deleted, url}`                                 | `400`, `401`, `404`        | DB 削除                                  |
 | `GET /api/profiles/{profile}/config` | 必須 | パス `profile` | `200 {profile, source, config, sections}` | `401`, `404` | プロファイルの `config.yaml` を一度だけ取り込んだ後、節ごとに解決して返す（読めないファイルは警告のみ） |
 | `PATCH /api/profiles/{profile}/config` | 必須 | JSON `{sections: {節: {revision, value}}}` | `200 {profile, source, config, sections}` | `400`, `401`, `404`, `409` | 変えた節だけを、版番号を確かめて保存する（1つでも違えば何も保存せず 409 `revision_conflict`）。`value` の null は共通の設定に戻す |
-| `PUT /api/profiles/{profile}/config`（非推奨） | 必須 | JSON `{config}`（または直下オブジェクト） | `200 {profile, source, config, sections}` | `400`, `401`, `404` | 互換用。今効いている値と違う節だけを、版番号を確かめずに DB へ保存する。画面側の次の変更で削除する |
 | `GET /api/profiles/{profile}/images/{filename}`                                                                                                                       |                           必須                           | パス `profile`, `filename`                 | `200`（画像バイナリ）                                | `400`, `401`, `404`        | `users/<profile>/data/images/<filename>` 配信                          |
 | `GET /api/profiles/{profile}/scans` | 必須 | パス `profile` | `200 {profile, jobs}` | `401`, `404` | プロファイル別スキャンジョブ履歴一覧（最大20件、降順）。返す前に、時間切れのジョブを `failed` にする |
 | `POST /api/profiles/{profile}/scans` | 必須 | パス `profile` | `202 {job}` | `401`, `404`, `409`, `500` | 旧ファイル（`cheacker_url.json`、`config.yaml`）の取り込み確認（読めなければ 409 `url_file_unreadable` / `config_file_unreadable`）・二重起動排他（時間切れのジョブは先に `failed` にする）・非同期スキャン起動（登録したジョブを CLI が引き継ぎ、スキャン結果を DB へ直接書く） |
@@ -741,8 +738,8 @@ stateDiagram-v2
 | 同一プロファイルのスキャン二重起動 | `try_create_running_job` | `ScanAlreadyRunningError`。Web は `409 scan_already_running`（ジョブの ID を含む）、CLI は実行中のジョブの ID を表示して終了コード 82。時間切れのジョブは、先に `failed` にして引き継ぐ | HTTP 応答、UI 競合メッセージ、コンソール |
 | 不正URL / 重複URL                          | `validate_http_url` / `add_url`                | `400 invalid_url` / `409 duplicate_url` 返却                                              | HTTP 応答、UI エラー表示         |
 | 不正プロファイル名・パストラバーサル       | `_resolve_profile_dir` / `_resolve_safe_child` | `404 profile_not_found` / `400 invalid_filename` 返却                                     | HTTP 応答                        |
-| 許可外の設定の節の指定 | `_handle_patch_config` / `_handle_put_config` | `400 unsupported_config_section` 返却 | HTTP 応答 |
-| 設定の値の検査の失敗・本文の不備 | `_handle_patch_config` / `_handle_put_config` | `400 invalid_config_value` ほか（3.12）。何も保存しない | HTTP 応答 |
+| 許可外の設定の節の指定 | `_handle_patch_config` | `400 unsupported_config_section` 返却 | HTTP 応答 |
+| 設定の値の検査の失敗・本文の不備 | `_handle_patch_config` | `400 invalid_config_value` ほか（3.12）。何も保存しない | HTTP 応答 |
 | 設定の版番号の衝突 | `save_profile_config` | `ConfigRevisionConflictError` を捕捉し `409 revision_conflict`（衝突した節の今の値・出どころ・版番号）。何も保存しない | HTTP 応答、UI 競合メッセージ |
 | ジョブの時間切れ（持ち主の CLI が止まった、強制終了された） | `try_create_running_job` / `fail_stale_jobs`（ジョブの一覧・取得の前） | `COALESCE(heartbeat_at, started_at)` が180秒より古い未終了のジョブを、条件付きで `failed`（`Scan job timed out: no heartbeat from the scan process.`）にする。起動時の一括 `failed` はしない | ジョブ履歴画面 |
 | CLI がジョブを失った（取り消し・時間切れ） | `JobHeartbeat`（`touch_job` が False）、`update_scan_results`（`JobLostError`）、メールの直前の `is_job_running` | スキャン結果を保存せず、メールを送らず、終了コード 83 で終わる（ジョブの記録は上書きしない）。メインのタスクの取り消しから30秒たっても終わらなければ、`os._exit(83)` | コンソール、ジョブ履歴画面 |
@@ -854,3 +851,4 @@ stateDiagram-v2
 | Rev.0.15 | 2026-12-04 | xzyozi | #117 D-5（ADR-004 2.6）の実装に伴い、スキャンのジョブの持ち主を CLI にした。3.1 に、ジョブの確保（登録・引き継ぎ）、生きていることを示す時刻、ジョブを失ったときの動き、終了コード 78〜83 の一覧、3.2 に `DataManager` の `job_id`、3.11 にジョブのメソッド（`adopt_job`・`touch_job`・`fail_stale_jobs`・`finish_job_if_running`・`cancel_job`・`is_job_running`、`try_create_running_job` と `update_scan_results` の変更）と移行の確認（版 4）、3.12 に runner の `(profile, job_id)`、条件付きの `failed`、停止時の扱い、時間切れの処理、取り消し API を、4.3、5章、6章に反映し、TR-029 を改め、TR-043〜TR-048 を追記。起動時の一括 `failed`（`fail_interrupted_jobs`）を廃止。1.4 から D-5 を削除 |
 | Rev.0.16 | 2026-12-07 | xzyozi | #117 D-7（ADR-004 2.4）の実装に伴い、管理用 CLI（F-018、`storage.admin_cli`）を 1.3 と 3.14 に追加した。URL の一覧・追加・削除、設定の表示・変更・共通の設定へ戻す、プロファイルの DB のデータの削除、ジョブの取り消し、移行、書き出しと取り込み直しの契約、確認のプロンプト、終了コード 84〜87（3.1）を定めた。3.11 に、`SQLiteStateStore` の `count_profile_data`・`delete_profile_data`・`replace_profile_data`・`update_config_items`・`reset_config_sections` を足し、6章に管理用 CLI の事象を、TR-049〜TR-056 を追記。1.4 から D-7 を削除 |
 | Rev.0.17 | 2026-12-07 | xzyozi | #117 D-3 の画面側の実装に伴い、3.13 の `@wcm/web-cheacker` に、設定の保存を PATCH（変えた節だけ、版番号つき、409 は最新を読み直して再保存を促す）にしたこと（`patchConfig`、`configPatch.ts`）を追記し、TR-035 に反映した。`screenshot.enabled` の画面の初期値を偽にした |
+| Rev.0.18 | 2026-12-07 | xzyozi | #117 D-3 の PUT 削除に伴い、非推奨だった `PUT /api/profiles/{profile}/config`（`_handle_put_config`）と、専用の `SQLiteStateStore.replace_changed_sections`、`storage.app_config.strip_removed_items` を削除した。3.2、3.11、3.12（設定の取得・保存、REST API エンドポイント契約一覧、エラー処理の表）を現行へ改め、PUT はルートがなく 405 を返すことを記した。廃止した項目の除去は取り込み（`clean_imported_section`）だけに残る |
