@@ -88,5 +88,10 @@ def test_build_command_scan_and_migrate(tmp_path: Path):
     migrate_cmd = launcher.build_command("migrate", ["--dry-run"], root_dir=tmp_path, env={}, python_executable="py")
     assert migrate_cmd == ["py", "-m", "storage.migrate_cli", "--dry-run"]
 
+    admin_cmd = launcher.build_command(
+        "admin", ["url", "list", "-p", "jav"], root_dir=tmp_path, env={}, python_executable="py"
+    )
+    assert admin_cmd == ["py", "-m", "storage.admin_cli", "url", "list", "-p", "jav"]
+
     hash_cmd = launcher.build_command("gen-hash", ["--hash-only"], root_dir=tmp_path, env={}, python_executable="py")
     assert hash_cmd == ["py", "-m", "web_api.hash_cli", "--hash-only"]
