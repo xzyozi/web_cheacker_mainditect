@@ -67,7 +67,9 @@ export function JobRunnerPanel({
       setMessage({ kind: "ok", text: `ジョブを開始しました（ID: ${started.id.slice(0, 8)}）` });
       await onRefresh();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      // 409 は「実行中」以外の理由でも返る（取り込み元ファイルが読めない場合など）。実行中のときだけ固定文にし、
+      // それ以外はサーバーの説明をそのまま見せる。
+      if (err instanceof ApiError && err.status === 409 && err.code === "scan_already_running") {
         setMessage({ kind: "error", text: "既に同じプロファイルで実行中のジョブがあります（二重実行防止）" });
       } else {
         setMessage({ kind: "error", text: err instanceof Error ? err.message : "ジョブ開始に失敗しました" });
