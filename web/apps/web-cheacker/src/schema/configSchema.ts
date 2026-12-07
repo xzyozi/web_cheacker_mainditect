@@ -59,7 +59,7 @@ export const WEB_CHEACKER_CONFIG_SCHEMA: readonly ConfigSectionSchema[] = [
         key: "enabled",
         label: "差分検出時に撮影する (enabled)",
         type: "boolean",
-        defaultValue: true,
+        defaultValue: false,
         description: "notification.type に関わらず差分URLを撮影・保存します。",
       },
       {

@@ -1,4 +1,5 @@
-import type { LogFileMeta, OpsApiClient, OpsJob } from "@ops-ui/kit";
+import { ApiError, type LogFileMeta, type OpsApiClient, type OpsJob } from "@ops-ui/kit";
+import type { ConfigSectionPatch, ConfigSectionState } from "../configPatch.js";
 
 export interface WatchedUrlRecord {
   id: number;
@@ -18,6 +19,27 @@ export interface ProfileConfigResponse {
   profile: string;
   source: "profile" | "common" | "default";
   config: Record<string, unknown>;
+  /** 節ごとの出どころと版番号。保存（PATCH）で期待する版番号に使う */
+  sections?: Record<string, ConfigSectionState>;
+}
+
+/** 保存しようとした節が、読み込んだ後に他の端末で変更されていた（HTTP 409）。 */
+export class ConfigRevisionConflictError extends Error {
+  /** 衝突した節の名前 */
+  readonly sections: readonly string[];
+
+  constructor(sections: readonly string[]) {
+    super("他の端末で設定が変更されていました。最新の内容を読み込み直したので、確認して、もう一度保存してください。");
+    this.name = "ConfigRevisionConflictError";
+    this.sections = sections;
+  }
+}
+
+function extractConflictSections(body: unknown): string[] {
+  if (typeof body !== "object" || body === null) return [];
+  const sections = (body as { sections?: unknown }).sections;
+  if (typeof sections !== "object" || sections === null) return [];
+  return Object.keys(sections);
 }
 
 export interface LogTailResponse {
@@ -68,11 +90,25 @@ export class WebCheackerApi {
     return this.client.requestJson<ProfileConfigResponse>(`/api/profiles/${encodeURIComponent(profile)}/config`);
   }
 
-  async saveConfig(profile: string, config: Record<string, Record<string, unknown>>): Promise<ProfileConfigResponse> {
-    return this.client.requestJson<ProfileConfigResponse>(`/api/profiles/${encodeURIComponent(profile)}/config`, {
-      method: "PUT",
-      body: JSON.stringify({ config }),
-    });
+  /**
+   * 変えた節だけを版番号付きで保存する。版番号が 1 つでも古ければサーバーは何も保存せず 409 を返し、
+   * ここでは {@link ConfigRevisionConflictError} に変えて投げる。
+   */
+  async patchConfig(profile: string, sections: Record<string, ConfigSectionPatch>): Promise<ProfileConfigResponse> {
+    try {
+      return await this.client.requestJson<ProfileConfigResponse>(
+        `/api/profiles/${encodeURIComponent(profile)}/config`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ sections }),
+        },
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.code === "revision_conflict") {
+        throw new ConfigRevisionConflictError(extractConflictSections(err.body));
+      }
+      throw err;
+    }
   }
 
   imagePath(profile: string, filename: string): string {

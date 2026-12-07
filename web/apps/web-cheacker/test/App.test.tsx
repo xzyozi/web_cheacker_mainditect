@@ -34,7 +34,17 @@ describe("WebCheackerConsole", () => {
         created_at: "2026-11-29T00:00:00Z",
       },
     ];
-    let config = { scan: { worker_threads: 2, timeout_per_url: 60 }, notification: { type: "none" }, screenshot: { enabled: true } };
+    let config: Record<string, Record<string, unknown>> = {
+      scan: { worker_threads: 2, timeout_per_url: 60 },
+      notification: { type: "none" },
+      screenshot: { enabled: true },
+    };
+    let sections: Record<string, { source: string; revision: number | null }> = {
+      scan: { source: "profile", revision: 3 },
+      notification: { source: "common", revision: null },
+      screenshot: { source: "common", revision: null },
+    };
+    const patchBodies: unknown[] = [];
 
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -56,12 +66,21 @@ describe("WebCheackerConsole", () => {
         return jsonRes({ deleted: true });
       }
       if (url.endsWith("/api/profiles/jav/config") && method === "GET") {
-        return jsonRes({ profile: "jav", source: "common", config });
+        return jsonRes({ profile: "jav", source: "profile", config, sections });
+      }
+      if (url.endsWith("/api/profiles/jav/config") && method === "PATCH") {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+          sections: Record<string, { revision: number | null; value: Record<string, unknown> }>;
+        };
+        patchBodies.push(parsed);
+        for (const [name, entry] of Object.entries(parsed.sections)) {
+          config = { ...config, [name]: entry.value };
+          sections = { ...sections, [name]: { source: "profile", revision: (entry.revision ?? 0) + 1 } };
+        }
+        return jsonRes({ profile: "jav", source: "profile", config, sections });
       }
       if (url.endsWith("/api/profiles/jav/config") && method === "PUT") {
-        const parsed = JSON.parse(String(init?.body ?? "{}")) as { config: typeof config };
-        config = parsed.config;
-        return jsonRes({ profile: "jav", source: "profile", config });
+        return jsonRes({ error: "method_not_allowed" }, 405);
       }
       if (url.endsWith("/api/profiles/jav/scans") && method === "GET") return jsonRes({ profile: "jav", jobs: [] });
       if (url.endsWith("/api/profiles/jav/scans") && method === "POST") {
@@ -122,6 +141,11 @@ describe("WebCheackerConsole", () => {
     await waitFor(() => {
       expect(screen.getByText("設定を保存しました")).toBeInTheDocument();
     });
+    // 変えた節（scan）だけを、読み込んだ版番号つきで PATCH する。PUT は使わない
+    expect(patchBodies).toEqual([
+      { sections: { scan: { revision: 3, value: { worker_threads: 4, timeout_per_url: 60 } } } },
+    ]);
+    expect(sections.scan?.revision).toBe(4);
 
     fireEvent.click(screen.getAllByRole("button", { name: "スキャン実行・履歴" })[0]!);
     fireEvent.click(await screen.findByRole("button", { name: "スキャンを実行" }));
@@ -156,6 +180,86 @@ describe("WebCheackerConsole", () => {
     fireEvent.click(screen.getByRole("button", { name: "URL を追加" }));
 
     expect(await screen.findByText(/URL already registered/)).toBeInTheDocument();
+  });
+
+  it("設定の保存が 409（版番号の衝突）になったら最新を読み直し、新しい版番号で保存し直せる", async () => {
+    let remoteChanged = false;
+    const patchBodies: Array<{ sections: Record<string, { revision: number | null; value: Record<string, unknown> }> }> =
+      [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/health")) return jsonRes({ status: "ok", auth_configured: true });
+      if (url.endsWith("/api/auth/me")) return jsonRes({ subject: "operator" });
+      if (url.endsWith("/api/profiles")) return jsonRes({ profiles: ["jav"] });
+      if (url.endsWith("/api/profiles/jav/urls")) return jsonRes({ profile: "jav", urls: [] });
+      if (url.endsWith("/api/profiles/jav/scans")) return jsonRes({ profile: "jav", jobs: [] });
+      if (url.endsWith("/api/profiles/jav/config") && method === "GET") {
+        return jsonRes({
+          profile: "jav",
+          source: "profile",
+          config: { scan: { worker_threads: remoteChanged ? 8 : 2, timeout_per_url: 60 } },
+          sections: { scan: { source: "profile", revision: remoteChanged ? 4 : 3 } },
+        });
+      }
+      if (url.endsWith("/api/profiles/jav/config") && method === "PATCH") {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as (typeof patchBodies)[number];
+        patchBodies.push(parsed);
+        if (!remoteChanged) {
+          // 画面が読み込んだ後に、他の端末が scan 節を書き換えた
+          remoteChanged = true;
+          return jsonRes(
+            {
+              error: "revision_conflict",
+              profile: "jav",
+              sections: {
+                scan: { value: { worker_threads: 8, timeout_per_url: 60 }, source: "profile", revision: 4 },
+              },
+            },
+            409,
+          );
+        }
+        return jsonRes({
+          profile: "jav",
+          source: "profile",
+          config: { scan: parsed.sections.scan?.value },
+          sections: { scan: { source: "profile", revision: 5 } },
+        });
+      }
+      return jsonRes({ error: "not_found" }, 404);
+    });
+
+    render(<WebCheackerConsole client={createAuthenticatedClient(fetchMock)} />);
+
+    fireEvent.click((await screen.findAllByRole("button", { name: "設定 (config.yaml)" }))[0]!);
+    const workerInput = await screen.findByLabelText("同時スキャン数 (worker_threads)");
+    expect(workerInput).toHaveValue(2);
+
+    // 変更なしで保存しても、PATCH は送らない
+    fireEvent.click(screen.getByRole("button", { name: "設定を保存" }));
+    await waitFor(() => {
+      expect(screen.getByText("設定を保存しました")).toBeInTheDocument();
+    });
+    expect(patchBodies).toHaveLength(0);
+
+    // 古い版番号（3）で保存 → 409 → 他の端末の値（8）を読み直す
+    fireEvent.change(screen.getByLabelText("同時スキャン数 (worker_threads)"), { target: { value: "4" } });
+    fireEvent.click(screen.getByRole("button", { name: "設定を保存" }));
+    expect(await screen.findByText(/他の端末で設定が変更されていました/)).toBeInTheDocument();
+    expect(patchBodies[0]?.sections.scan?.revision).toBe(3);
+    await waitFor(() => {
+      expect(screen.getByLabelText("同時スキャン数 (worker_threads)")).toHaveValue(8);
+    });
+
+    // 読み直した版番号（4）で保存し直すと成功する
+    fireEvent.change(screen.getByLabelText("同時スキャン数 (worker_threads)"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: "設定を保存" }));
+    await waitFor(() => {
+      expect(screen.getByText("設定を保存しました")).toBeInTheDocument();
+    });
+    expect(patchBodies[1]?.sections.scan).toEqual({ revision: 4, value: { worker_threads: 5, timeout_per_url: 60 } });
   });
 
   it("/api/health の relay_enabled=true を自動検出して /relay を使用する（明示 relayUrl が優先）", async () => {
