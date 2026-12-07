@@ -5,9 +5,9 @@ document_number: "WCM-BD-001"
 document_role: "normative"
 ssot_scope: "system_architecture"
 status: "draft"
-version: "0.14"
+version: "0.15"
 created_at: "2026-11-24"
-updated_at: "2026-12-04"
+updated_at: "2026-12-07"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Web更新チェッカーの目的・コンポーネント分離・責務境界・横断方針を、現行実装から逆起こしして明記し、改修時の設計のブレを防ぐため"
@@ -110,7 +110,7 @@ NFR-004 のうち URL の変更とスキャン結果の保全は、監視 URL �
 
 [ADR-004](../adr/ADR-004_web-ui-data-ownership-and-change-notification.md) と [ADR-005](../adr/ADR-005_db-schema-migration-and-compatibility.md) で、複数の端末で管理画面を使うための設計を決めた（#117）。本節は、その決定のうち本書の範囲（全体方針、責務、依存の向き）に当たるものと、実装の作業との対応を示す。1.1〜1.3、2章、3章は現行実装のままとし、各作業の実装と同時に該当する節へ反映して、本節の行を消す。
 
-ADR-004 2.2（認証なしの起動を認めない）と `screenshot.temporary_dir` の廃止は、ホットフィックスで実装済みであり、本書へ反映済みである（Rev.0.9）。D-1（スキーマの版管理・互換の印・移行）は実装済みで、1.1、2.2（C-010）、3.1、3.2 に反映した（Rev.0.11）。D-2（監視 URL の正本の一本化、#115）も実装済みで、1.1、1.2、2.1、2.2、3.1、3.2 に反映した（Rev.0.12）。D-3（設定の SQLite 化）も実装済みで、2.1、2.2、3.1、3.2 に反映した（Rev.0.13）。D-5（スキャンのジョブ管理）も実装済みで、2.1、3.1、3.2 に反映した（Rev.0.14）。画面からの取り消しの操作は、次の変更で足す（取り消しの API までを D-5 で実装した）。
+ADR-004 2.2（認証なしの起動を認めない）と `screenshot.temporary_dir` の廃止は、ホットフィックスで実装済みであり、本書へ反映済みである（Rev.0.9）。D-1（スキーマの版管理・互換の印・移行）は実装済みで、1.1、2.2（C-010）、3.1、3.2 に反映した（Rev.0.11）。D-2（監視 URL の正本の一本化、#115）も実装済みで、1.1、1.2、2.1、2.2、3.1、3.2 に反映した（Rev.0.12）。D-3（設定の SQLite 化）も実装済みで、2.1、2.2、3.1、3.2 に反映した（Rev.0.13）。D-5（スキャンのジョブ管理）も実装済みで、2.1、3.1、3.2 に反映した（Rev.0.14）。画面からの取り消しの操作は、次の変更で足す（取り消しの API までを D-5 で実装した）。D-7（管理用 CLI）も実装済みで、2.2（C-013）、3.1 に反映した（Rev.0.15）。
 
 #### 業務データの正本と書き手（実装後の姿）
 
@@ -134,7 +134,6 @@ ADR-004 2.2（認証なしの起動を認めない）と `screenshot.temporary_d
 | :--- | :------------------------------ | :--------------------------------------------------------------------------- | :----------------------- |
 | D-4  | 変更通知（SSE）                 | 1.1 対象範囲、2.1、2.2（C-011、C-012）                                       | ADR-004 2.5              |
 | D-6  | relay の部品の削除              | 1.1、1.2 #7、2.1、2.2（C-010〜C-012）、3.1、4                                | ADR-004 2.3              |
-| D-7  | 管理用 CLI                      | 2.2（入口の追加）、3.1                                                       | ADR-004 2.4、ADR-005 2.1 |
 | D-8  | Web API なしの運用手順          | 3.1（README とあわせて更新する）                                             | ADR-004 2.4              |
 
 ---
@@ -268,11 +267,12 @@ flowchart TD
 | C-007            | 通知（`NotificationManager`、`mail`、`text_struct`）                                                                     | 通知種別の可否判断、HTML本文の生成、SMTP送信。送信の実体は `src/mail/test_send_mail.py`（既存テスト・互換性維持のため現行モジュール名を継続）                                                                                                                                      | C-003 の設定に依存。外部SMTPへ接続する                                                                                                   | WCM-DD-001 §3.9                  |
 | C-008            | 横断基盤（`src/utils`: `setup_logger.py`、`util_str.py`、`file_handler.py`）                                             | ロガー構成、パス・ファイルの自動作成、ドメイン別JSON保存                                                                                                                                                                                                                           | 全コンポーネントから利用される。依存先は標準ライブラリのみ                                                                               | WCM-DD-001 §3.10                 |
 | C-009            | 検索妥当性検証（`src/search_quality/search_and_validate.py`）                                                            | Google検索結果の上位URLを品質評価にかけ、妥当なページを選別する補助ツール                                                                                                                                                                                                          | C-006（品質評価）に依存。監視本流とは独立して単体実行する                                                                                | WCM-DD-001 §3.8                  |
-| C-010            | SQLite状態ストア（`src/storage/sqlite_store.py`）                                                                        | SQLite（`data/web_cheacker.db`）による URL 状態・スキャンジョブ排他/履歴・`@csu/relay` 用永続化（ルーム/イベント/冪等応答/重複除去）、旧 `cheacker_url.json` とプロファイルの `config.yaml` の一度だけの取り込み、プロファイルの設定の節ごとの解決と版番号付きの保存（一元定義 `config/config_schema.json` と `app_config.py` による検査）、スキャン結果の行ごとの更新、`atomic_write_text` による原子保存、スキーマの版管理・互換判定・移行（`migration.py`、`migrate_cli.py`） | 標準ライブラリ（`sqlite3`、`tempfile`）と PyYAML に依存。C-002、C-003、C-011 から利用される                                                                  | WCM-DD-001 §3.11、WCM-DS-001 §11 |
+| C-010            | SQLite状態ストア（`src/storage/sqlite_store.py`）                                                                        | SQLite（`data/web_cheacker.db`）による URL 状態・スキャンジョブ排他/履歴・`@csu/relay` 用永続化（ルーム/イベント/冪等応答/重複除去）、旧 `cheacker_url.json` とプロファイルの `config.yaml` の一度だけの取り込み、プロファイルの設定の節ごとの解決と版番号付きの保存（一元定義 `config/config_schema.json` と `app_config.py` による検査）、スキャン結果の行ごとの更新、`atomic_write_text` による原子保存、スキーマの版管理・互換判定・移行（`migration.py`、`migrate_cli.py`） | 標準ライブラリ（`sqlite3`、`tempfile`）と PyYAML に依存。C-002、C-003、C-011、C-013 から利用される                                                                  | WCM-DD-001 §3.11、WCM-DS-001 §11 |
 | C-011            | Web API・認証・中継プロキシ（`src/web_api/server.py`、`src/web_api/auth.py`）                                            | フェイルクローズ Bearer 認証（`AuthConfig`）、レート制限、REST API、`/api/relay-store/*` ストアブリッジ、`/relay/*` SSE対応リバースプロキシ、非同期スキャンジョブ起動と起動時リカバリ、画像・ログ配信、`web/dist/` SPA 静的配信                                                    | C-010、aiohttp に依存。サブプロセスとして C-002 を起動し、任意で `@wcm/relay-server` へ中継                                      | WCM-DD-001 §3.11〜3.12           |
 | C-012            | Web管理UI・リレー（`web/packages/ops-ui-kit`、`web/apps/web-cheacker`、`web/apps/relay-server`、`libs/control-sync-ui`） | `@ops-ui/kit` 汎用運用UI、 `@wcm/web-cheacker` コンソール、および `@wcm/relay-server`（`AsyncRelayCore` + `HttpRelayStore`）による状態同期連携                                                                                                                                     | C-011（HTTP/Bearer・`/api/relay-store/*`）および `/relay` 経由で接続。成果物は `web/dist/`・`web/apps/*/dist/` へ出力                    | WCM-DD-001 §3.13                 |
+| C-013            | 管理用 CLI（`src/storage/admin_cli.py`、`scripts/admin.sh`、`scripts/admin.bat`） | Web API なしで、URL の一覧・追加・削除、設定の表示・変更・共通の設定へ戻す、プロファイルの DB のデータの削除、ジョブの取り消し、DB の移行、前の版へ戻すための書き出しと取り込み直しを行う運用者向けの入口。スキャンの CLI（C-002）とは別で、`User` は使わない | C-010（`SQLiteStateStore`、`migrate_cli`）に依存する一方向。C-002、C-011 を呼ばない。公開I/Fは `main()`（コマンド起動） | WCM-DD-001 §3.14 |
 
-依存は監視本流が C-002 → C-003/C-004/C-007/C-008、Web 管理系が C-012 → C-011 → C-010（およびサブプロセス経由で C-002）の一方向で、循環はない。`search_quality` から `content_extractor` への一方向の依存だけがあり、逆はない。Python アプリケーションのソースはすべて `src/` 配下に置き、各パッケージはトップレベルのパッケージ（`content_extractor`、`search_quality`、`mail`、`text_struct`、`utils`、`storage`、`web_api`）として解決される。そのため `src/` が import パスに含まれることを前提とする（スクリプトとして起動する場合は `src/` が自動で先頭に入り、Web API モジュール起動時は `PYTHONPATH=src` または `uv run` 環境下のパス設定を用い、テストでは `pyproject.toml` の `pythonpath` で担保する）。
+依存は監視本流が C-002 → C-003/C-004/C-007/C-008、Web 管理系が C-012 → C-011 → C-010（およびサブプロセス経由で C-002）、管理用 CLI が C-013 → C-010 の一方向で、循環はない。`search_quality` から `content_extractor` への一方向の依存だけがあり、逆はない。Python アプリケーションのソースはすべて `src/` 配下に置き、各パッケージはトップレベルのパッケージ（`content_extractor`、`search_quality`、`mail`、`text_struct`、`utils`、`storage`、`web_api`）として解決される。そのため `src/` が import パスに含まれることを前提とする（スクリプトとして起動する場合は `src/` が自動で先頭に入り、Web API モジュール起動時は `PYTHONPATH=src` または `uv run` 環境下のパス設定を用い、テストでは `pyproject.toml` の `pythonpath` で担保する）。
 
 ---
 
@@ -289,8 +289,9 @@ flowchart TD
   - **Web UI ビルド（UI 同梱配信時）**: サブモジュール（`npm --prefix libs/control-sync-ui ci && npm --prefix libs/control-sync-ui run build`）を事前ビルドした上で、`npm --prefix web run build` により `web/dist/` を生成する（`aiohttp` が `web/dist/index.html` を検出して SPA を配信する）。
   - **Web API サーバー起動**: `PYTHONPATH=src python -m web_api.server --host 127.0.0.1 --port 8080`（既定ホスト `127.0.0.1`、ポート `8080`、ベースディレクトリ `.`）。閉域公開時は実行マシンをスリープさせない運用とし、`tailscale serve` 等でループバック上のサーバーを Tailnet へ公開する。DB のスキーマの版が古いときは、移行のコマンドを案内して終了コード 78 で終了する。
   - **DB スキーマの移行**: 版が古い DB は、Web API サーバーと OS の定期タスク（スキャン）を止めてから、プロジェクトのルートで `PYTHONPATH=src python -m storage.migrate_cli --db data/web_cheacker.db` を実行して移行する。`--dry-run` で内容だけを確かめられる。移行のあと、`users/*/cheacker_url.json` と `users/*/config.yaml` を一度だけ取り込む（読めないファイルがあれば終了コード 81）。バックアップは `data/` に作られる（Git 管理外）。未終了のスキャンジョブがあるときは、確かめたうえで `--confirm-fail-running-jobs` を付ける。
+  - **管理用 CLI（Web API なしの運用）**: プロジェクトのルートで `PYTHONPATH=src python -m storage.admin_cli <コマンド>`（ラッパーは `scripts/admin.sh`、`scripts/admin.bat`）。URL の一覧・追加・削除（`url`）、設定の表示・変更・共通の設定へ戻す（`config`）、プロファイルの DB のデータの削除（`profile delete-data`）、ジョブの一覧と取り消し（`job`）、DB の移行（`migrate`。`storage.migrate_cli` へ引数をそのまま渡す）、前の版へ戻すための書き出し（`export`）と取り込み直し（`import`）を行う。破壊的な操作（`profile delete-data`、`import`）は確認を求め、実行中のジョブがあれば断る。`import` は、置き換える前に DB のバックアップを取る。終了コードは 78〜83 を再利用し、84〜87 を足す（WCM-DD-001 §3.1）。
 - **必要な設定・環境変数**:
-  - **設定ファイル**: `users/<名前>/mail.yaml`（`notification.type=email` の場合に必須。`none` の場合は不要）、共通の `users/config.yaml`（任意）。プロファイルの `users/<名前>/config.yaml` は旧版の取り込み元で、最初の一度だけ DB へ取り込む（以後は DB が正本。設定の変更は Web 管理画面から行う。Web API なしの管理用 CLI は ADR-004 の D-7 で足す）。
+  - **設定ファイル**: `users/<名前>/mail.yaml`（`notification.type=email` の場合に必須。`none` の場合は不要）、共通の `users/config.yaml`（任意）。プロファイルの `users/<名前>/config.yaml` は旧版の取り込み元で、最初の一度だけ DB へ取り込む（以後は DB が正本。設定の変更は Web 管理画面、または Web API なしの管理用 CLI の `config set` から行う）。
   - **Web API 認証環境変数（`AuthConfig`）**: `WCM_AUTH_TOKEN`（静的 Bearer トークン）、`WCM_AUTH_PASSWORD`（平文ログインパスワード）または `WCM_AUTH_PASSWORD_HASH`（`pbkdf2_sha256$...` 形式のハッシュ推奨）の少なくとも1つが常に必須（未設定時は例外送出で起動拒否＝フェイルクローズ）。再起動を跨いで署名付きトークンを維持する場合は `WCM_TOKEN_SECRET` を固定設定する（未設定時は起動ごとに乱数生成され、再起動で既発行トークンが失効する）。有効期限は `WCM_TOKEN_TTL_SECONDS`（既定 `86400` 秒、最小 `60` 秒）。
   - **UI 接続・同期設定（任意）**: ビルド時環境変数 `VITE_API_BASE_URL`（未指定時は同一オリジン）、`VITE_RELAY_URL`（`@csu/relay` 接続先。未指定時はリレー無効の API 直結モード）。
 - **品質目標・品質ゲート**: NFR-007 を参照。実行条件と合格基準は環境・開発基盤仕様書（未作成）を正本とする。
@@ -388,3 +389,4 @@ flowchart TD
 | Rev.0.12 | 2026-12-03 | xzyozi | #117 D-2（#115、ADR-004 2.4）の実装に伴い、監視 URL の正本を SQLite の1つにし、スキャンの CLI も `SQLiteStateStore` を通して結果の項目だけを URL の行ごとに書く、旧 `cheacker_url.json` は一度だけ取り込む、という構成を 1.1、1.2、2.1、2.2（C-010）、3.1、3.2 へ反映。NFR-004 の注記を更新し、1.4 から D-2 と業務データ表の監視 URL の行を削除 |
 | Rev.0.13 | 2026-12-04 | xzyozi | #117 D-3（ADR-004 2.4）の実装に伴い、プロファイルの設定の正本を SQLite の節ごとの行にし、スキャンの CLI と正本サーバーが同じ一元定義（`config/config_schema.json`）で検査する、プロファイルの `config.yaml` は一度だけ取り込む、保存は版番号付きの `PATCH`、という構成を 2.1、2.2（C-003、C-010、C-011）、3.1、3.2 へ反映。1.4 から D-3 と業務データ表の設定の行を削除 |
 | Rev.0.14 | 2026-12-04 | xzyozi | #117 D-5（ADR-004 2.6）の実装に伴い、スキャンのジョブの持ち主を CLI にした。2.1 の流れ（ジョブの確保と終了、Web からの起動と取り消し）、3.1 の終了コード 82・83、3.2 の排他制御（部分一意インデックス、生きていることを示す時刻と時間切れ、条件付きの更新）と失敗時保全契約（起動時の一括 `failed` の廃止、ジョブを失った CLI の動き）、NFR-004 を改め、1.4 から D-5 を削除。「CLI の直接実行は `scan_jobs` に記録されない」という記述を解消 |
+| Rev.0.15 | 2026-12-07 | xzyozi | #117 D-7（ADR-004 2.4）の実装に伴い、管理用 CLI（C-013）を 2.2 に追加し、3.1 に実行エントリポイントと、設定の変更手段（Web API なしの管理用 CLI）を反映した。1.4 から D-7 を削除 |

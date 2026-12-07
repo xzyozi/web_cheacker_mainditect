@@ -108,7 +108,7 @@ pip install ".[quality]"
     **b) `config.yaml`（任意）**
     このファイルはアプリケーションの動作を制御します。設定は節（`scan`、`notification`、`screenshot`）ごとに、DB のプロファイルの設定、共通の `users/config.yaml`、既定の動作、の順に選ばれます。共通の `users/config.yaml` は毎回読むため、書き換えるとすぐに反映されます。項目の既定値・範囲・選択肢は `config/config_schema.json` にあります。
 
-    旧版の `users/{ユーザー名}/config.yaml` がある場合は、そのプロファイルを最初に使ったとき（スキャン、Web 管理画面、移行コマンド）に、一度だけ DB へ取り込みます。取り込んでも効いている値は変わりません（ファイルにない節は既定値で作ります）。取り込んだファイルは `config.yaml.imported` に名前が変わります。**以後は DB が正本で、ファイルを書き換えても反映されません**（Web API なしで設定を変える管理用 CLI は、ADR-004 の D-7 で追加する予定です）。ファイルが壊れていて読めない場合は、直すか削除するまで、そのプロファイルはスキャンできません（終了コード 81）。以下は、ファイルの形式です。
+    旧版の `users/{ユーザー名}/config.yaml` がある場合は、そのプロファイルを最初に使ったとき（スキャン、Web 管理画面、移行コマンド）に、一度だけ DB へ取り込みます。取り込んでも効いている値は変わりません（ファイルにない節は既定値で作ります）。取り込んだファイルは `config.yaml.imported` に名前が変わります。**以後は DB が正本で、ファイルを書き換えても反映されません**（Web API なしで設定を変えるときは、管理用 CLI の `config set` を使います。「Web API なしの運用（管理用 CLI）」を参照してください）。ファイルが壊れていて読めない場合は、直すか削除するまで、そのプロファイルはスキャンできません（終了コード 81）。以下は、ファイルの形式です。
     ```yaml
     scan:
       worker_threads: 2       # 並列スキャン数
@@ -159,6 +159,16 @@ pip install ".[quality]"
   scripts\migrate_db.bat --dry-run
   scripts\migrate_db.bat
   ```
+* **管理用 CLI（Web API なしで URL・設定・ジョブ・DB を操作）:**
+  ```bash
+  # macOS / Linux
+  ./scripts/admin.sh url list --profile my_profile
+  ```
+  ```bat
+  rem Windows (cmd.exe / PowerShell)
+  scripts\admin.bat url list --profile my_profile
+  ```
+  使い方は「Web API なしの運用（管理用 CLI）」を参照してください。
 * **Web API ＋ 管理画面サーバー:**
   ```bash
   # macOS / Linux（WCM_AUTH_PASSWORD_HASH / WCM_AUTH_PASSWORD / WCM_AUTH_TOKEN のいずれかが必須）
@@ -206,6 +216,72 @@ python src/web-cheackerV3.py my_profile
   ```bash
   curl -X POST -H "Authorization: Bearer <トークン>" http://127.0.0.1:8090/web-checker/api/scans/<ジョブID>/cancel
   ```
+
+### Web API なしの運用（管理用 CLI）
+
+Web API（管理画面）を動かさなくても、管理用 CLI で、URL、設定、ジョブ、DB の移行を操作できます（スキャンの CLI とは別の入口です）。例は macOS / Linux の `./scripts/admin.sh` で、Windows は `scripts\admin.bat` に読み替えます。
+
+* プロファイルは `--profile`（`-p`）で毎回指定します。
+* DB は、`--db`、環境変数 `WCM_DB_PATH`、`<--base-dir>/data/web_cheacker.db` の順に選びます。`users/` の場所は `--base-dir`（既定は現在のディレクトリ）です。`--db` と `--base-dir` は、コマンド名の前に置きます。
+* 破壊的な操作（`profile delete-data`、`import`）は確認を求めます。`--yes`（`-y`）で省略できます。同じプロファイルに実行中のジョブがあるときは、何も変えずに断ります。
+
+```bash
+# URL の一覧・追加・削除
+./scripts/admin.sh url list --profile my_profile
+./scripts/admin.sh url add https://example.com/news --profile my_profile
+./scripts/admin.sh url delete https://example.com/news --profile my_profile
+
+# 設定の表示・変更（項目を指定する）・共通の設定（users/config.yaml、なければ既定値）へ戻す
+./scripts/admin.sh config show --profile my_profile
+./scripts/admin.sh config set --profile my_profile scan.worker_threads=4 notification.type=email
+./scripts/admin.sh config reset --profile my_profile --section scan
+
+# ジョブの一覧と取り消し（取り消しは、スキャンのプロセスが最大30秒後に気づき、終了コード 83 で終わる）
+./scripts/admin.sh job list --profile my_profile
+./scripts/admin.sh job cancel <ジョブID>
+
+# プロファイルの DB のデータ（URL、ジョブの履歴、設定の値）を削除する。プロファイルのディレクトリがなくても使える
+./scripts/admin.sh profile delete-data --profile my_profile
+
+# DB スキーマの移行（引数は migrate_db の --dry-run などと同じ）
+./scripts/admin.sh migrate --dry-run
+./scripts/admin.sh migrate
+```
+
+`config set` の値は、`config/config_schema.json` の型（`true` / `false`、整数、数値、文字列）・範囲・選択肢で検査されます。1項目でも合わなければ、何も保存しません。`profile delete-data` は、設定の節の行を消さず、値を空にして新しい版番号を振ります（版番号は戻りません）。
+
+**管理用 CLI の終了コード**（78〜83 はスキャンの CLI と同じ意味です）:
+
+| 終了コード | 意味                                                                                                              |
+| :--------- | :---------------------------------------------------------------------------------------------------------------- |
+| 0          | 成功                                                                                                              |
+| 78 / 79    | DB のスキーマの版が古い（`migrate` を実行する）／DB が開けない                                                    |
+| 81         | 取り込み元の `cheacker_url.json` または `config.yaml` が読めない                                                  |
+| 82         | 同じプロファイルのジョブが実行中のため、`profile delete-data` または `import` を断った                            |
+| 84         | 入力が検査に合わない（プロファイル名、URL、設定の節・項目・値）                                                   |
+| 85         | 対象が見つからない（プロファイルのディレクトリ、URL、ジョブ、取り込むファイル）、またはジョブがすでに終了している |
+| 86         | 状態のため断った（URL の重複、取り込んでいないファイルが残っている、書き出し先に同名のファイルがある）            |
+| 87         | 確認で承認されなかった（何も変更していない）                                                                      |
+
+#### ロールバック（前の版へ戻す）とエクスポート
+
+前の版（`cheacker_url.json` と `config.yaml` を読む版）へ戻すときは、戻す前に、現在の DB の内容を書き出します。移行のあと、旧ファイルは `.imported` に名前が変わっていて、書き出さずに戻ると、前の版はプロファイルの設定を読めません。
+
+1. Web API と、OS のタスクのスキャンを止めます。
+2. プロファイルごとに書き出します。`cheacker_url.json`（URL とスキャン結果）と、効いている値をすべての節に書いた `config.yaml` ができます。
+   ```bash
+   ./scripts/admin.sh export --profile my_profile ./rollback/my_profile
+   ```
+   プロファイルのディレクトリに、取り込んでいない `cheacker_url.json` または `config.yaml`（`.imported` が付いていないもの）が残っていると、書き出しは断られます（終了コード 86）。DB と食い違うためです。
+3. 書き出した2つのファイルを `users/my_profile/` へコピーして、前の版へ戻します。`mail.yaml` はファイルのままで、書き出しの対象ではありません。
+
+新しい版へ戻ってくるとき（前の版で URL や設定を変えた場合を含む）は、**新しい版を動かす前に**、取り込み直します。
+
+```bash
+./scripts/admin.sh import --profile my_profile
+```
+
+`users/my_profile/` の `cheacker_url.json` と `config.yaml` の内容を、件数を示して確認してから、DB のデータと置き換えます（どちらか1つだけでも構いません）。置き換える前に、DB と同じディレクトリへ `web_cheacker.db.bak-<日時>` というバックアップを取ります（Git の管理外です）。設定の版番号は戻さず、新しい番号を振ります。取り込んだファイルは `.imported` に名前が変わり、前回の `.imported` は上書きされます。取り込み直しを間違えたときは、そのバックアップで DB を戻せます。
 
 ### 品質評価（任意機能）
 

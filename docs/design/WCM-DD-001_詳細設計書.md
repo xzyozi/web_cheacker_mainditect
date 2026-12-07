@@ -5,9 +5,9 @@ document_number: "WCM-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "draft"
-version: "0.15"
+version: "0.16"
 created_at: "2026-11-24"
-updated_at: "2026-12-04"
+updated_at: "2026-12-07"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Web更新チェッカーの各モジュールの制御フロー、関数契約、DTO、状態遷移、エラー処理、機能テスト要件を、現行実装から逆起こしして定義するため"
@@ -62,18 +62,18 @@ WCM-BD-001 で定義した構成要素（C-001〜C-012）の内部制御を定�
 | F-015  | Web API認証・署名トークン管理                              | `src/web_api/auth.py` (`AuthConfig`, `hash_password`)                                                                             | 内部             | 3.11 |
 | F-016  | Web APIサーバー・ジョブ実行・SPA配信                       | `src/web_api/server.py` (`create_app`, `_auth_middleware`, `_LoginRateLimiter`)                                                   | 閉域管理UI向け   | 3.12 |
 | F-017  | Web管理フロントエンド・状態同期                            | `web/packages/ops-ui-kit`、`web/apps/web-cheacker`                                                                                | 閉域管理UI       | 3.13 |
+| F-018  | 管理用 CLI（URL・設定・ジョブ・移行・書き出しと取り込み直し） | `src/storage/admin_cli.py`（`main`）、`scripts/admin.sh`、`scripts/admin.bat` | 運用者の CLI | 3.14 |
 
 ### 1.4 ADR-004/005 による変更予定（未実装）
 
 [ADR-004](../adr/ADR-004_web-ui-data-ownership-and-change-notification.md) と [ADR-005](../adr/ADR-005_db-schema-migration-and-compatibility.md) の決定のうち、本書の範囲に当たる変更を示す。2章以降は現行実装のままとし、各作業の実装と同時に該当する節を書き換えて、本節の行を消す。作業の番号（D-1〜D-8）は WCM-BD-001 §1.4 で定義する。間隔や時間切れなどの具体的な値は、各作業で実装とあわせて決める。
 
-ADR-004 2.2（認証なしの起動を認めない）は実装済みであり、3.12 と TR-031 に反映済みである。D-1（スキーマの版管理・互換の印・移行）も実装済みであり、3.11、3.12、6章、TR-036、TR-037 に反映した。D-2〜D-6 がスキーマを変えるときは、`MIGRATIONS` に版を1つ足し、WCM-DS-001 §11.4 に確認結果を書く。 D-2（監視 URL の正本の一本化、#115）も実装済みであり、3.1、3.2、3.11、3.12、6章、TR-038 に反映した。D-3（設定の SQLite 化）も実装済みであり、3.1、3.2、3.11、3.12、4.2、4.3、6章、TR-001、TR-039〜TR-042 に反映した。D-4 が使う DB 全体で1つの通し番号は、D-3 で足した。D-5（スキャンのジョブ管理）も実装済みであり、3.1、3.2、3.11、3.12、4.3、5、6、7章（TR-029、TR-043〜TR-048）に反映した。画面からの取り消しの操作は、次の変更で足す（取り消しの API までを D-5 で実装した）。
+ADR-004 2.2（認証なしの起動を認めない）は実装済みであり、3.12 と TR-031 に反映済みである。D-1（スキーマの版管理・互換の印・移行）も実装済みであり、3.11、3.12、6章、TR-036、TR-037 に反映した。D-2〜D-6 がスキーマを変えるときは、`MIGRATIONS` に版を1つ足し、WCM-DS-001 §11.4 に確認結果を書く。 D-2（監視 URL の正本の一本化、#115）も実装済みであり、3.1、3.2、3.11、3.12、6章、TR-038 に反映した。D-3（設定の SQLite 化）も実装済みであり、3.1、3.2、3.11、3.12、4.2、4.3、6章、TR-001、TR-039〜TR-042 に反映した。D-4 が使う DB 全体で1つの通し番号は、D-3 で足した。D-5（スキャンのジョブ管理）も実装済みであり、3.1、3.2、3.11、3.12、4.3、5、6、7章（TR-029、TR-043〜TR-048）に反映した。画面からの取り消しの操作は、次の変更で足す（取り消しの API までを D-5 で実装した）。D-7（管理用 CLI）も実装済みであり、1.3（F-018）、3.1（終了コード 84〜87）、3.11、3.14、6、7章（TR-049〜TR-056）に反映した。
 
 | 作業 | 本書で書き換える節           | 変更の内容                                                                                                                                                                                                                                                                                                                                                                                                                                         | 正本                     |
 | :--- | :--------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------- |
 | D-4  | 3.12、3.13、4.3、7           | SSE の通知の口を足す。REST と同じ `Authorization` ヘッダーで認証し、接続直後にすべての版番号と正本サーバーの起動 ID、以後は変わった版番号を送る。ping を送り、トークンの期限で接続を閉じる。REST の応答に、データと同じ読み取りのトランザクションで読んだ版番号を付ける。画面は版番号を比べて種類ごとに取り直し、起動 ID が変われば全部を取り直す。2秒ごとのジョブの取り直しをやめ、保存していない設定の節は上書きせずに知らせる                   | ADR-004 2.5              |
 | D-6  | 1.3、3.11、3.12、3.13、7     | `relay_*` メソッド、`/api/relay-store/*`、`/relay` の中継、`?token=` による認証の例外、`/api/health` の `relay_enabled`、`create_app` の `relay_upstream_url` と `WCM_RELAY_UPSTREAM_URL`、`@wcm/relay-server`、`useControlSync`、`SyncStatusPill`、`@csu/*` への依存を削除する。ヘッダーの状態表示は D-4 の接続状態の部品に置き換える                                                                                                             | ADR-004 2.3              |
-| D-7  | 1.3、新しい節                | 管理用 CLI（URL の一覧・追加・削除、設定の表示・変更・共通の値に戻す、プロファイルの DB のデータの削除、ジョブの取り消し、移行、書き出しと取り込み直し）の機能 ID と契約を足す                                                                                                                                                                                                                                                                     | ADR-004 2.4、ADR-005 2.1 |
 
 ---
 
@@ -182,6 +182,15 @@ sequenceDiagram
 | 81         | 取り込み元の `cheacker_url.json` または `config.yaml` を読めない                           |
 | 82         | 同じプロファイルのスキャンがすでに実行中（実行中のジョブの ID を表示する）                 |
 | 83         | ジョブを失った（取り消し・時間切れ）、または `WCM_JOB_ID` のジョブを引き継げなかった       |
+
+84〜87 は、スキャンの CLI ではなく、管理用 CLI（3.14）が使う。
+
+| 終了コード | 意味（管理用 CLI） |
+| :--------- | :----------------- |
+| 84 | 入力が検査に合わない（プロファイル名、URL、設定の節・項目・値、`節.項目=値` の形式） |
+| 85 | 対象が見つからない（プロファイルのディレクトリ、URL、ジョブ、取り込むファイル）、またはジョブがすでに終わっている |
+| 86 | 状態のため断った（URL の重複、取り込んでいないファイルが残っている、書き出し先に同名のファイルがある） |
+| 87 | 確認のプロンプトで承認されなかった（何も変更していない） |
 
 ### 3.2 設定と状態管理（F-002、F-003）
 
@@ -424,6 +433,11 @@ flowchart TD
 | `save_profile_config(profile, changes, common_config_path)` | `changes` は `{節: ConfigSectionChange(revision, value)}`。値を一元定義で検査してから、1つの `BEGIN IMMEDIATE` の中で、全節の版番号を今の行（無ければ None）と比べ、すべて一致したら、節ごとに `revision_sequence` を1つ進めた番号で行を書く（`value` が None なら、行を消さずに NULL にする）。保存後の `ProfileConfig` を返す | 1つでも違えば何も書かずに `ConfigRevisionConflictError(conflicts)`（衝突した節の今の値・出どころ・版番号）。検査の失敗・許可していない節・空の `changes` は `ConfigValidationError` |
 | `replace_changed_sections(profile, config, common_config_path)` | 非推奨（互換の PUT 用。画面側の次の変更で削除する）。廃止した項目を取り除き、値を検査したうえで、`BEGIN IMMEDIATE` の中で各節を今効いている値と比べ、違う節だけを版番号を確かめずに書く | 検査の失敗は `ConfigValidationError` |
 | `import_config_file_once(profile, yaml_path)` | プロファイルの `config.yaml` を、プロファイルごとに一度だけ取り込む（WCM-DS-001 §11.3）。`config_imports` に記録があれば読まない（残ったファイルは警告）。ファイルが無ければ何も記録しない。ファイルにある節はそのまま、ない節は既定値で、DB に行がある節は残して、行と記録を同じトランザクションで書き、コミットのあと、名前に `.imported` を付ける。結果は `ConfigImportResult`（ファイルから・既定値で・DB を残した節、警告、変更後の名前） | 読めないファイルは `ConfigFileUnreadableError`（終了コード 81）。ファイルも DB も変えない。名前の変更に失敗しても、取り込みは有効（警告ログ） |
+| `count_profile_data(profile)` | プロファイルの `urls`、`scan_jobs`、値を持つ設定の節（`value_json` が NULL でない行）の件数を `ProfileDataSummary` で返す（管理用 CLI の確認の表示に使う） | 不正なプロファイル名は `InvalidProfileError` |
+| `delete_profile_data(profile, *, before_write=None)` | 1つの `BEGIN IMMEDIATE` の中で、時間切れのジョブを `failed` にしたあと、未終了のジョブがないことを確かめ、`before_write` を呼び、`urls` と `scan_jobs`（履歴）の行を消す。設定の節の行は消さず、値を持つ行だけを値 NULL にして、節ごとに `revision_sequence` から新しい版番号を振る（巻き戻さない）。取り込みの記録（`url_imports`、`config_imports`）は残す。消した件数を返す | 未終了のジョブがあれば何も変えずに `ScanAlreadyRunningError`（終了コード 82）。`before_write` の例外でも何も変えない（ROLLBACK） |
+| `replace_profile_data(profile, *, url_records=None, url_source_name, config_sections=None, config_source_name, before_write=None)` | 前の版から戻ってきたときの取り込み直し。1つの `BEGIN IMMEDIATE` の中で、未終了のジョブがないことを確かめ、`before_write`（バックアップ）を呼んでから書く。`url_records` があれば、そのプロファイルの `urls` を消して入れ直し（不正な URL・重複は読み飛ばし）、`url_imports` を上書きする。`config_sections` があれば、許可するすべての節の行を（ファイルにない節は WCM-DS-001 §6 の既定値で）書き、節ごとに新しい版番号を振り、`config_imports` を上書きする。結果は `ProfileReplaceResult`（消した・入れた・読み飛ばした URL の件数、書いた節の数） | 両方が None なら `ValueError`。未終了のジョブがあれば `ScanAlreadyRunningError`。`before_write` の例外を含め、失敗したときは何も変えない |
+| `update_config_items(profile, updates, common_config_path)` | 管理用 CLI の `config set`。`updates`（`{節: {項目: 値}}`）の項目だけを `section_errors` で検査し、1つの `BEGIN IMMEDIATE` の中で、今効いている節の値（一元定義にある項目だけ）を既定値で補った上に項目を重ねて、変えた節の行を、節ごとに新しい版番号で書く。保存後の `ProfileConfig` を返す。読み取りと書き込みが同じトランザクションなので、版番号の衝突は起きない | 検査の失敗・空の `updates`・許可していない節と項目は `ConfigValidationError`（何も書かない）。書く途中の失敗は ROLLBACK（通し番号も進まない） |
+| `reset_config_sections(profile, sections, common_config_path)` | 管理用 CLI の `config reset`。`sections`（None なら許可するすべての節）のうち、値を持つ行だけを、消さずに値 NULL にして、新しい版番号を振る。戻した節の名前と、保存後の `ProfileConfig` を返す。すでに共通の設定を使っている節は変えない | 許可していない節は `ConfigValidationError` |
 | `list_urls(profile)`                                                                                                                                                                                  | 対象プロファイルの監視 URL を `id ASC` で正規化済み辞書リストとして返す                                                                                                                                                                                                              | `css_selector_list` は JSON 文字列から `list[str]` へ復号                              |
 | `add_url(profile, url)`                                                                                                                                                                               | `validate_http_url` 検証後に `urls` へ挿入し、作成レコードを返す                                                                                                                                                                                                                     | 重複（`UNIQUE(profile, url)` 違反）時は `DuplicateUrlError`                            |
 | `delete_url(profile, url)`                                                                                                                                                                            | 対象プロファイル・URL の行を削除し、削除有無（真偽）を返す                                                                                                                                                                                                                           | -                                                                                      |
@@ -470,7 +484,7 @@ flowchart TD
 
 `MigrationReport` は、移行前後の版、新しく作ったか、移行が不要か、流した移行の説明、未終了のジョブ（`running_jobs`）とその種類（`running_jobs_kind`: `all` は版 0 の未終了のすべて、`duplicate` は同じプロファイルで重なっている分）、`failed` にした件数、互換の印、バックアップのパスを持つ。
 
-**移行のコマンド（`python -m storage.migrate_cli`）**: `--db`（既定 `data/web_cheacker.db`）、`--dry-run`、`--confirm-fail-running-jobs`、`--base-dir`（既定 `.`）を受け付ける。移行のあと、`--base-dir` 配下の `users/*/cheacker_url.json` と `users/*/config.yaml`（共通の `users/config.yaml` と、不正なプロファイル名のディレクトリは除く）を、プロファイルごとに一度だけ取り込む（ドライランは、予定を表示するだけ）。成功は終了コード 0、DB がなければ 1、`SchemaError` はその `exit_code`（78、79、80）、読めない取り込み元ファイルがあれば 81 で終わる。管理用 CLI（ADR-004 の D-7）を作るときは、この処理を呼ぶ。
+**移行のコマンド（`python -m storage.migrate_cli`）**: `--db`（既定 `data/web_cheacker.db`）、`--dry-run`、`--confirm-fail-running-jobs`、`--base-dir`（既定 `.`）を受け付ける。移行のあと、`--base-dir` 配下の `users/*/cheacker_url.json` と `users/*/config.yaml`（共通の `users/config.yaml` と、不正なプロファイル名のディレクトリは除く）を、プロファイルごとに一度だけ取り込む（ドライランは、予定を表示するだけ）。成功は終了コード 0、DB がなければ 1、`SchemaError` はその `exit_code`（78、79、80）、読めない取り込み元ファイルがあれば 81 で終わる。管理用 CLI（3.14）の `migrate` は、この処理に引数をそのまま渡して呼ぶ。
 
 #### Web認証・署名付き Bearer トークン管理（`src/web_api/auth.py`）
 
@@ -589,6 +603,35 @@ sequenceDiagram
 | `web/apps/web-cheacker` (`@wcm/web-cheacker`) | Web更新チェッカー専用管理画面 | ・`App.tsx` (`WebCheackerConsole`, `resolveRelayUrl`): `VITE_RELAY_URL` 指定時はそちらを優先し、未指定でも `/api/health` の `relay_enabled === true` なら `/relay` へ自動接続する。4画面（監視URL一覧（`CardGridView` による最大4列のカード表示。URL の追加は検索パネルの中、削除は詳細ドロワーで行う）、スキャン実行・履歴、設定 `config.yaml`、ログ閲覧）、スクリーンショット拡大モーダルを提供<br>・`api/webCheackerApi.ts` (`WebCheackerApi`): 3.12 の各 REST エンドポイント呼び出しを型定義とともにカプセル化<br>・`schema/configSchema.ts` (`WEB_CHEACKER_CONFIG_SCHEMA`): `scan`、`notification`、`screenshot` 各セクションの入力制約と既定値スキーマを定義                                                                                                                                                                                                                                                                                                                                                                                     |
 | `web/apps/relay-server` (`@wcm/relay-server`) | `@csu/relay` 実行サーバー     | ・`HttpRelayStore`: `RelayStorePort` を実装し、Python `/api/relay-store/*` を経由して SQLite（WAL + `BEGIN IMMEDIATE`）へ永続化<br>・`createAutoCreateRelayTarget`: 認可・Envelope 検証後の `ROOM_NOT_FOUND` のみを契機に初回アクセスルームを SQLite へ自動生成<br>・`createPythonAuthenticator`: 着信リクエストの Bearer / `?token=` を Python `GET /api/auth/me` で検証<br>・`cli.ts`: `WCM_API_BASE_URL`、`WCM_AUTH_TOKEN`、`WCM_RELAY_HOST`（既定 `127.0.0.1`）、`WCM_RELAY_PORT`（既定 `8787`）で待ち受け                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
+### 3.14 管理用 CLI（F-018、`src/storage/admin_cli.py`）
+
+Web API なしで、URL、設定、ジョブ、DB の移行、前の版へ戻すための書き出しと取り込み直しを行う運用者向けの入口（ADR-004 2.4、#117 D-7）。スキャンの CLI（3.1）とは別の入口で、`User` は使わない（ディレクトリを作るため）。データの読み書きは、すべて `SQLiteStateStore`（3.11）を通す。
+
+- **起動**: プロジェクトのルートで `PYTHONPATH=src python -m storage.admin_cli <コマンド>`。ラッパーは `scripts/admin.sh` と `scripts/admin.bat`（どちらも `_launcher.py` の `admin` を通し、`.env` などの環境ファイルを読む）。
+- **全体の引数**: `--db`（DB のパス。省略時は環境変数 `WCM_DB_PATH`、なければ `<--base-dir>/data/web_cheacker.db`）、`--base-dir`（`users/` を探すルート。既定 `.`）。コマンドの前に置く。
+- **プロファイル**: プロファイルを使うコマンドは `--profile`（`-p`）が必須で、`validate_profile_name`（`^[A-Za-z0-9_-]{1,64}$`、予約名 `sample` は不可）で検査する。不正なら DB を開かずに終了コード 84。
+- **DB が無いとき**: スキャンの CLI・正本サーバーと同じく、`SQLiteStateStore` が新しい DB を作る。誤った `--db` に気づけるよう、作ったことを標準エラーへ知らせる（`migrate` を除く）。DB のスキーマの版が古ければ終了コード 78、互換でなければ 79（3.11）。
+- **旧ファイルの取り込み**: `url` と `config` の各コマンドは、実行の前に `users/<プロファイル>/cheacker_url.json` と `config.yaml` を一度だけ取り込む（Web API と同じ。読めなければ終了コード 81）。`profile delete-data`、`export`、`import` は、自動では取り込まない。
+
+| コマンド                             | 契約                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | 終了コード（成功は 0）                     |
+| :----------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------- |
+| `url list [--json]`                  | プロファイルの URL を `id`、URL、`run_code` の順に、登録順で表示する。`--json` は `list_urls` の内容をそのまま出す。プロファイルのディレクトリがなければ失敗する（Web API の 404 と同じ）                                                                                                                                                                                                                                                                                                                                                        | 85                                         |
+| `url add <url>`                      | `add_url`。前後の空白を除き、`http` / `https` と制御文字を検査する。プロファイルのディレクトリが必要                                                                                                                                                                                                                                                                                                                                                                                                                                             | 84（不正な URL）、85、86（重複）           |
+| `url delete <url>`                   | `delete_url`。登録のない URL は何も変えずに失敗する                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | 85                                         |
+| `config show [--section S] [--json]` | 節ごとに、出どころ（`profile` / `common` / `default`）、版番号、有効な値（一元定義の既定値を、解決した値で上書きして、すべての項目を出す）を表示する                                                                                                                                                                                                                                                                                                                                                                                             | 84（許可しない節）、85                     |
+| `config set <節>.<項目>=<値>...`     | 値を一元定義の型（`boolean` は `true` / `false`、`integer`、`number`、`string`）に読み、`update_config_items` で保存する。1つの `BEGIN IMMEDIATE` の中で、今効いている節の値（既定値で補う）に重ね、変えた節だけ、通し番号から新しい版番号を振って書く。形式の誤り、重複した項目、一元定義に合わない値（範囲・選択肢・型・知らない節と項目）は、何も書かずに失敗する                                                                                                                                                                             | 84、85                                     |
+| `config reset [--section S]`         | `reset_config_sections`。値を持つ節の行を、消さずに値 NULL にして、新しい版番号を振る（共通の設定 `users/config.yaml`、なければ既定値に戻る）。すでに共通の設定を使っている節は変えない                                                                                                                                                                                                                                                                                                                                                          | 84、85                                     |
+| `profile delete-data [--yes]`        | プロファイルの DB のデータ（`urls`、`scan_jobs` の履歴、設定の値）の件数を示し、確認してから `delete_profile_data` で削除する。プロファイルのディレクトリがなくても動く。実行中のジョブがあれば何も変えずに断る。設定の節の行は残し、値を NULL にして新しい版番号を振る（版番号を巻き戻さない）。取り込みの記録（`url_imports`、`config_imports`）は残す。データがなければ確認せずに終わる。ディレクトリに取り込んでいない旧ファイルが残っていれば警告する                                                                                       | 82、84、87                                 |
+| `job list [--profile P] [--limit N]` | ジョブの履歴を新しい順に、ID、プロファイル、状態、起動元、開始時刻で表示する（取り消す ID を知るため）                                                                                                                                                                                                                                                                                                                                                                                                                                           | 84                                         |
+| `job cancel <job_id>`                | `cancel_job`。未終了のジョブだけを `failed` にする。持ち主の CLI は次の `touch_job` で気づき、終了コード 83 で終わる（3.1）                                                                                                                                                                                                                                                                                                                                                                                                                      | 85（存在しない、またはすでに終了している） |
+| `migrate [引数...]`                  | `migrate_cli.main` を呼ぶ。`migrate` の後ろの引数は、そのまま渡す（`--dry-run`、`--confirm-fail-running-jobs` など）。`--db` と `--base-dir` がなければ、この CLI の値を補う                                                                                                                                                                                                                                                                                                                                                                     | `migrate_cli` の終了コード（0、1、78〜81） |
+| `export <出力先> [--force]`          | `cheacker_url.json`（`urls` の各行の `url`、`run_code`、`result_vl`、`updated_datetime`、`full_scan_datetime`、`css_selector_list`、`web_page_type`、`image_filename`）と、すべての節の有効な値を書いた `config.yaml` を、出力先（なければ作る）へ書く。UTF-8、LF、一時ファイルからの原子置換。形式は WCM-DS-001 §11.5。プロファイルのディレクトリに、取り込んでいない `config.yaml` または `cheacker_url.json`（`.imported` の付かないもの）が残っていれば、DB と食い違うため断る。出力先に同名のファイルがあれば、`--force` がない限り断る     | 84、86                                     |
+| `import [--yes]`                     | プロファイルのディレクトリの `cheacker_url.json` と `config.yaml` で、DB のデータを置き換える（取り込み直し）。ファイルを読み、件数を示して確認してから、`replace_profile_data` で行う。どちらか1つだけでもよい（なければ、その種類は変えない）。置き換える前に、`sqlite3.Connection.backup` で DB のバックアップを取る（`<DB>.bak-<日時>`、DB と同じディレクトリ）。バックアップは、書き込みのロックを取り、実行中のジョブがないことを確かめたあとで取る。置き換えたあと、取り込んだファイルを `.imported` へ改名する（同名があれば上書きする） | 81、82、85、87                             |
+
+- **`import` の置き換え**: `replace_profile_data` は、1つの `BEGIN IMMEDIATE` の中で、実行中のジョブがなく（時間切れのジョブは先に `failed`）、`before_write`（バックアップ）が成功したあとで書く。`cheacker_url.json` は、プロファイルの `urls` をすべて消して入れ直す（不正な URL・重複は読み飛ばす）。`config.yaml` は、許可するすべての節の行を書く（ファイルにある節はそのまま、ない節は WCM-DS-001 §6 の既定値）。節ごとに通し番号から新しい版番号を振り、版番号を巻き戻さない。渡した種類の取り込みの記録（`url_imports`、`config_imports`）を上書きする。バックアップが失敗すれば、何も変えない。
+- **確認のプロンプト**: `delete-data` と `import` は、`--yes`（`-y`）がなければ `[y/N]` で確認する。`y` または `yes`（大文字小文字を問わない）以外、入力の終わり（EOF）を含めて、承認しない。承認されなければ、DB・ファイル・バックアップを何も変えずに終了コード 87 で終わる。
+- **終了コード**: 78〜83 はスキャンの CLI と同じ意味で再利用し、84〜87 を足す（3.1）。引数の誤りは argparse の終了コード 2。DB の操作の失敗（`sqlite3.Error`）は 1。
+
 ---
 
 ## 4. DTO
@@ -706,6 +749,11 @@ stateDiagram-v2
 | CLI が `WCM_JOB_ID` のジョブを引き継げない（存在しない、別のプロファイル、`running` でない） | `adopt_job` | `JobNotOwnedError`。スキャンせず、終了コード 83 で終わる | コンソール |
 | CLI が自分でジョブを終えられずに終了した | `_execute_scan_job` | runner のあと、まだ未終了のときだけ、条件付きで `failed`（`Scan process exited with code N.` または `Scan process exited without finishing the job.`） | ジョブ履歴画面 |
 | 取り消し API の対象が無い・すでに終わっている | `_handle_cancel_scan` | `404 job_not_found` / `409 job_not_cancellable`。ジョブは変えない | HTTP 応答 |
+| 管理用 CLI の入力が検査に合わない | `validate_profile_name`、`_parse_config_assignments`、`update_config_items`、`reset_config_sections`、`add_url` | 何も書かずに、終了コード 84 で終わる（不正なプロファイル名は DB を開く前） | コンソール |
+| 管理用 CLI の対象が見つからない、またはジョブがすでに終わっている | `_require_profile_dir`、`delete_url`、`cancel_job`、`import` | 何も変えずに、終了コード 85 で終わる | コンソール |
+| 管理用 CLI が、状態のため断った（URL の重複、取り込んでいない旧ファイルが残った `export`、書き出し先の同名のファイル） | `add_url`、`export` | 何も変えずに、終了コード 86 で終わる | コンソール |
+| 管理用 CLI の確認のプロンプトで承認されない（`n`、空、EOF） | `profile delete-data`、`import` | DB・ファイル・バックアップを何も変えず、終了コード 87 で終わる | コンソール |
+| 管理用 CLI の `delete-data` / `import` の対象に、未終了のジョブがある | `delete_profile_data`、`replace_profile_data` | `ScanAlreadyRunningError`。何も変えず、バックアップも取らず、実行中のジョブの ID を表示して終了コード 82 で終わる | コンソール |
 
 ---
 
@@ -763,6 +811,14 @@ stateDiagram-v2
 | TR-046 | F-016 | 正本サーバーは、runner に `(profile, job_id)` を渡す。CLI が終えたジョブは書き換えず、CLI が終えずに終了したときだけ条件付きで `failed` にする。停止（`CancelledError`）でも、未終了のジョブだけを `failed` にし、起動時に未終了のジョブを `failed` にしない。既定の runner は、`WCM_JOB_ID` を渡し、停止のときは CLI を `terminate`（待っても終わらなければ `kill`）する |
 | TR-047 | F-016 | ジョブの一覧・取得は、返す前に時間切れのジョブを `failed` にする。`POST /api/scans/{job_id}/cancel` は認証を必須とし、未終了のジョブを `failed` にして 200、存在しなければ 404 `job_not_found`、すでに終わっていれば 409 `job_not_cancellable` を返し、持ち主の終了は待たない |
 | TR-048 | F-014 | スキーマの版 4 は、`heartbeat_at` と部分一意インデックスを足し、互換の印を 3 のまま上げない。版 3 の DB から移行でき、同じプロファイルに未終了のジョブが重なっていれば、確認フラグがなければ一覧を示して止まり、確認フラグがあれば最も新しい1件を残して `failed` にする。ドライランは何も変えない |
+| TR-049 | F-018 | 管理用 CLI は、プロファイルを使うコマンドで `--profile` を必須とし、プロファイル名を `validate_profile_name` で検査する（不正なら DB を開かず終了コード 84）。DB は、`--db`、環境変数 `WCM_DB_PATH`、`<--base-dir>/data/web_cheacker.db` の順に決める。スキーマの版が古い DB は、`migrate` を案内して終了コード 78 で止まる |
+| TR-050 | F-014、F-018 | `url list` / `add` / `delete` は、`SQLiteStateStore` を通して URL を扱い、他のプロファイルに触れない。重複は 86、不正な URL は 84、削除する URL がなければ 85、プロファイルのディレクトリがなければ 85。旧 `cheacker_url.json` は操作の前に一度だけ取り込み、読めなければ 81 |
+| TR-051 | F-014、F-018 | `config show` は一元定義の既定値で補った有効な値と、出どころ・版番号を示す。`config set` は、型に合わせて値を読み、全項目を検査してから、1つの `BEGIN IMMEDIATE` の中で今の値に重ねて書く。1項目でも不合格なら何も書かず（84）、書く途中の失敗は ROLLBACK で通し番号も進まない。`config reset` は、行を消さずに値 NULL にして新しい版番号を振り、共通の設定・既定値へ戻す |
+| TR-052 | F-014、F-018 | `profile delete-data` は、プロファイルの `urls` と `scan_jobs` の履歴を消し、設定の節の行は残して値 NULL・新しい版番号（巻き戻さない）にし、取り込みの記録を残す。他のプロファイルに触れない。プロファイルのディレクトリがなくても動く。未終了のジョブがあれば何も変えず 82 で断り、時間切れのジョブは断る理由にしない。確認で承認されなければ何も変えず 87 |
+| TR-053 | F-014、F-018 | `job cancel` は、未終了のジョブだけを `failed` にして持ち主の `touch_job` を False にし、存在しない・すでに終わっているジョブは何も変えずに 85。`job list` は ID を示す |
+| TR-054 | F-014、F-018 | `migrate` は、後ろの引数をそのまま `migrate_cli` へ渡し、`--db` と `--base-dir` がなければ補い、その終了コードで終わる。古い DB を移行したあとは、ほかのコマンドが使える |
+| TR-055 | F-014、F-018 | `export` は、`cheacker_url.json`（`urls` の各行の8項目）と、すべての節の有効な値を書いた `config.yaml` を、UTF-8・LF で書き出す。取り込んでいない旧ファイルがプロファイルに残っていれば 86 で断り、書き出し先に同名のファイルがあれば `--force` がない限り 86 |
+| TR-056 | F-014、F-018 | `import` は、確認のあと、`Connection.backup` で置き換え前の DB のバックアップを取り、ファイルの内容で `urls` と設定を置き換え、節ごとに新しい版番号を振り、前回の `.imported` を上書きする。確認で承認されない・未終了のジョブがある・読めないファイルがある・バックアップが失敗する場合は、何も変えない。`export` したファイルを `import` すると、同じ状態に戻る |
 
 ---
 
@@ -796,3 +852,4 @@ stateDiagram-v2
 | Rev.0.13 | 2026-12-03 | xzyozi | #117 D-2（#115、ADR-004 2.4）の実装に伴い、`DataManager` を `SQLiteStateStore` 経由の読み書き（変わった行のスキャン結果の項目だけを `id` ごとに書く）へ、3.11 の JSON 同期のメソッドを `import_url_file_once` と `update_scan_results` へ、3.12 のスキャンジョブを DB 直接更新（`WCM_DB_PATH`）へ改め、6章と TR-038 を追記。1.4 から D-2 を削除 |
 | Rev.0.14 | 2026-12-04 | xzyozi | #117 D-3（ADR-004 2.4）の実装に伴い、設定を SQLite の節ごとの行へ移した。3.1 の手順（`config.yaml` の取り込み）、3.2 の設定の解決と一元定義（`storage.app_config`）、3.11 の設定のメソッドと移行のコマンド、3.12 の設定の取得・保存（`PATCH` の追加、`PUT` の非推奨化）、4.2、4.3、6章、TR-001 を改め、TR-039〜TR-042 を追記。1.4 から D-3 を削除 |
 | Rev.0.15 | 2026-12-04 | xzyozi | #117 D-5（ADR-004 2.6）の実装に伴い、スキャンのジョブの持ち主を CLI にした。3.1 に、ジョブの確保（登録・引き継ぎ）、生きていることを示す時刻、ジョブを失ったときの動き、終了コード 78〜83 の一覧、3.2 に `DataManager` の `job_id`、3.11 にジョブのメソッド（`adopt_job`・`touch_job`・`fail_stale_jobs`・`finish_job_if_running`・`cancel_job`・`is_job_running`、`try_create_running_job` と `update_scan_results` の変更）と移行の確認（版 4）、3.12 に runner の `(profile, job_id)`、条件付きの `failed`、停止時の扱い、時間切れの処理、取り消し API を、4.3、5章、6章に反映し、TR-029 を改め、TR-043〜TR-048 を追記。起動時の一括 `failed`（`fail_interrupted_jobs`）を廃止。1.4 から D-5 を削除 |
+| Rev.0.16 | 2026-12-07 | xzyozi | #117 D-7（ADR-004 2.4）の実装に伴い、管理用 CLI（F-018、`storage.admin_cli`）を 1.3 と 3.14 に追加した。URL の一覧・追加・削除、設定の表示・変更・共通の設定へ戻す、プロファイルの DB のデータの削除、ジョブの取り消し、移行、書き出しと取り込み直しの契約、確認のプロンプト、終了コード 84〜87（3.1）を定めた。3.11 に、`SQLiteStateStore` の `count_profile_data`・`delete_profile_data`・`replace_profile_data`・`update_config_items`・`reset_config_sections` を足し、6章に管理用 CLI の事象を、TR-049〜TR-056 を追記。1.4 から D-7 を削除 |
