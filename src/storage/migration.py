@@ -456,8 +456,8 @@ def _list_duplicate_unfinished_jobs(conn: sqlite3.Connection) -> tuple[list[dict
     return listed, to_fail
 
 
-def _backup_database(db_path: Path, now: datetime) -> Path:
-    """別の接続から ``Connection.backup`` で、DB と同じディレクトリへバックアップを取る。"""
+def backup_database(db_path: Path, now: datetime) -> Path:
+    """別の接続から ``Connection.backup`` で、DB と同じディレクトリへバックアップを取る（取り込み直しも使う）。"""
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     candidate = db_path.with_name(f"{db_path.name}.bak-{stamp}")
     counter = 1
@@ -521,7 +521,7 @@ def _migrate_locked(
         report.blocked = True
 
     if not dry_run and not created:
-        report.backup_path = _backup_database(db_path, now)
+        report.backup_path = backup_database(db_path, now)
 
     if report.running_jobs and confirm_fail_running_jobs:
         finished_at = now.isoformat().replace("+00:00", "Z")

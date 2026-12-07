@@ -25,6 +25,8 @@ from .app_config import (
     allowed_sections,
     clean_imported_section,
     default_section,
+    load_schema,
+    section_errors,
     strip_removed_items,
     validate_profile_name,
     validate_section,
@@ -207,6 +209,28 @@ class ConfigImportResult:
     kept_existing: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     renamed_to: Path | None = None
+
+
+@dataclass(frozen=True)
+class ProfileDataSummary:
+    """プロファイルの DB のデータの件数（管理用 CLI の確認と結果の表示に使う）。
+
+    ``config_sections`` は、値を持つ節の行の数（値が NULL の行は数えない）。
+    """
+
+    urls: int
+    jobs: int
+    config_sections: int
+
+
+@dataclass(frozen=True)
+class ProfileReplaceResult:
+    """``replace_profile_data`` の結果。``None`` で渡さなかった種類の件数は 0。"""
+
+    urls_deleted: int = 0
+    urls_inserted: int = 0
+    urls_skipped: int = 0
+    config_sections_written: int = 0
 
 
 def read_config_file(path: Path) -> tuple[dict[str, dict[str, Any]], list[str]]:
@@ -852,6 +876,210 @@ class SQLiteStateStore:
             )
         result.renamed_to = _rename_imported_file(path)
         return result
+
+    # ------------------------------------------------------------------
+    # 管理用 CLI の操作（ADR-004 2.4、#117 D-7）
+    # ------------------------------------------------------------------
+
+    def _require_no_active_job(self, conn: sqlite3.Connection, profile: str) -> None:
+        """呼び出し側の ``BEGIN IMMEDIATE`` の中で、プロファイルの未終了のジョブがないことを確かめる。
+
+        先にこのプロファイルの時間切れのジョブを ``failed`` にするため、止まったジョブは断る理由にならない。
+        """
+        self._fail_stale_in_transaction(conn, JOB_TTL_SECONDS, _STALE_JOB_REASON, profile=profile)
+        active = conn.execute(
+            "SELECT id FROM scan_jobs WHERE profile = ? AND status IN ('queued', 'running') LIMIT 1", (profile,)
+        ).fetchone()
+        if active is not None:
+            raise ScanAlreadyRunningError(str(active["id"]))
+
+    @staticmethod
+    def _count_profile_data(conn: sqlite3.Connection, profile: str) -> ProfileDataSummary:
+        def _count(sql: str) -> int:
+            return int(conn.execute(sql, (profile,)).fetchone()[0])
+
+        return ProfileDataSummary(
+            urls=_count("SELECT COUNT(*) FROM urls WHERE profile = ?"),
+            jobs=_count("SELECT COUNT(*) FROM scan_jobs WHERE profile = ?"),
+            config_sections=_count("SELECT COUNT(*) FROM profile_config WHERE profile = ? AND value_json IS NOT NULL"),
+        )
+
+    def count_profile_data(self, profile: str) -> ProfileDataSummary:
+        """プロファイルの URL、ジョブ履歴、値を持つ設定の節の件数を返す。"""
+        validate_profile_name(profile)
+        with closing(self._connect()) as conn:
+            return self._count_profile_data(conn, profile)
+
+    def delete_profile_data(
+        self, profile: str, *, before_write: Callable[[], None] | None = None
+    ) -> ProfileDataSummary:
+        """プロファイルの DB のデータを、1つの ``BEGIN IMMEDIATE`` の中で削除し、削除した件数を返す。
+
+        消すのは、``urls`` の行と ``scan_jobs`` の行（履歴）。設定の節の行は消さず、値を NULL にして、
+        節ごとに通し番号から新しい版番号を振る（版番号を巻き戻さない。共通の設定に戻る）。
+        取り込みの記録（``url_imports``、``config_imports``）は残す。
+        未終了のジョブがあれば何も変えずに ``ScanAlreadyRunningError``。``before_write`` は、ロックを取り、
+        ジョブを確かめたあと、書く前に呼ぶ（バックアップ用。例外なら何も変えない）。
+        """
+        validate_profile_name(profile)
+        now = _utc_now_iso()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._require_no_active_job(conn, profile)
+                if before_write is not None:
+                    before_write()
+                deleted = self._count_profile_data(conn, profile)
+                conn.execute("DELETE FROM urls WHERE profile = ?", (profile,))
+                conn.execute("DELETE FROM scan_jobs WHERE profile = ?", (profile,))
+                for section, (value_json, _revision) in self._read_config_rows(conn, profile).items():
+                    if value_json is not None:
+                        self._write_config_section(conn, profile, section, None, now)
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return deleted
+
+    def replace_profile_data(
+        self,
+        profile: str,
+        *,
+        url_records: list[dict[str, Any]] | None = None,
+        url_source_name: str = "cheacker_url.json",
+        config_sections: Mapping[str, dict[str, Any]] | None = None,
+        config_source_name: str = "config.yaml",
+        before_write: Callable[[], None] | None = None,
+    ) -> ProfileReplaceResult:
+        """ファイルの内容で、プロファイルの DB のデータを置き換える（前の版から戻ってきたときの取り込み直し）。
+
+        ``url_records`` を渡したときは、そのプロファイルの ``urls`` を消して入れ直す（不正な URL・重複は読み飛ばす）。
+        ``config_sections`` を渡したときは、すべての許可する節の行を書く（ファイルにない節は WCM-DS-001 の既定値。
+        ``import_config_file_once`` と同じく、効いている値を変えない）。節ごとに通し番号から新しい版番号を振る。
+        渡した種類の取り込みの記録（``url_imports`` / ``config_imports``）は上書きする。
+        1つの ``BEGIN IMMEDIATE`` の中で行い、未終了のジョブがあれば何も変えずに ``ScanAlreadyRunningError``。
+        ``before_write`` は書く前に呼ぶ（バックアップ用）。
+        """
+        validate_profile_name(profile)
+        if url_records is None and config_sections is None:
+            raise ValueError("url_records or config_sections is required.")
+        now = _utc_now_iso()
+        urls_deleted = urls_inserted = urls_skipped = written = 0
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._require_no_active_job(conn, profile)
+                if before_write is not None:
+                    before_write()
+                if url_records is not None:
+                    urls_deleted = conn.execute("DELETE FROM urls WHERE profile = ?", (profile,)).rowcount
+                    for item in url_records:
+                        if self._insert_url_row(conn, profile, item, now):
+                            urls_inserted += 1
+                        else:
+                            urls_skipped += 1
+                    conn.execute(
+                        "INSERT OR REPLACE INTO url_imports (profile, imported_at, source_name, url_count) "
+                        "VALUES (?, ?, ?, ?)",
+                        (profile, now, url_source_name, len(url_records)),
+                    )
+                if config_sections is not None:
+                    for section in allowed_sections():
+                        value = config_sections.get(section)
+                        self._write_config_section(
+                            conn, profile, section, value if value is not None else default_section(section), now
+                        )
+                        written += 1
+                    conn.execute(
+                        "INSERT OR REPLACE INTO config_imports (profile, imported_at, source_name, section_count) "
+                        "VALUES (?, ?, ?, ?)",
+                        (profile, now, config_source_name, len(config_sections)),
+                    )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return ProfileReplaceResult(urls_deleted, urls_inserted, urls_skipped, written)
+
+    def update_config_items(
+        self,
+        profile: str,
+        updates: Mapping[str, Mapping[str, Any]],
+        common_config_path: str | Path,
+    ) -> ProfileConfig:
+        """項目を指定して設定を更新する（管理用 CLI の ``config set``）。
+
+        ``updates`` は ``{節: {項目: 値}}``。指定した項目だけを一元定義で検査する
+        （不合格なら ``ConfigValidationError``）。
+        1つの ``BEGIN IMMEDIATE`` の中で、今効いている節の値（既定値で補う）に重ねて、変えた節の行を書く。
+        節ごとに通し番号から新しい版番号を振る。版番号の衝突は起きない（読み取りと書き込みが同じトランザクション）。
+        """
+        validate_profile_name(profile)
+        if not updates:
+            raise ConfigValidationError(["At least one item is required."])
+        errors: list[str] = []
+        for section, items in updates.items():
+            if not items:
+                errors.append(f"{section} must have at least one item.")
+            errors.extend(section_errors(section, dict(items)))
+        if errors:
+            raise ConfigValidationError(errors)
+
+        common = _read_common_config(Path(common_config_path))
+        now = _utc_now_iso()
+        schema = load_schema()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._read_config_rows(conn, profile)
+                current = _resolve_config(profile, rows, common)
+                for section, items in updates.items():
+                    merged = default_section(section)
+                    merged.update({k: v for k, v in current.sections[section].value.items() if k in schema[section]})
+                    merged.update(items)
+                    self._write_config_section(conn, profile, section, merged, now)
+                rows = self._read_config_rows(conn, profile)
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return _resolve_config(profile, rows, common)
+
+    def reset_config_sections(
+        self,
+        profile: str,
+        sections: list[str] | None,
+        common_config_path: str | Path,
+    ) -> tuple[list[str], ProfileConfig]:
+        """節を共通の設定の既定へ戻す（管理用 CLI の ``config reset``）。戻した節と、保存後の設定を返す。
+
+        ``sections`` が None なら、すべての許可する節。値を持つ行だけを、行を消さずに値 NULL にして、新しい版番号を振る
+        （もともと共通の設定を使っている節は変えない）。許可していない節は ``ConfigValidationError``。
+        """
+        validate_profile_name(profile)
+        allowed = allowed_sections()
+        targets = list(allowed) if sections is None else sections
+        unknown = [s for s in targets if s not in allowed]
+        if unknown:
+            raise ConfigValidationError([f"{s} is not an allowed section." for s in unknown])
+
+        common = _read_common_config(Path(common_config_path))
+        now = _utc_now_iso()
+        reset: list[str] = []
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._read_config_rows(conn, profile)
+                for section in targets:
+                    if section in rows and rows[section][0] is not None:
+                        self._write_config_section(conn, profile, section, None, now)
+                        reset.append(section)
+                rows = self._read_config_rows(conn, profile)
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return reset, _resolve_config(profile, rows, common)
 
     def update_scan_results(self, profile: str, updates: list[dict[str, Any]], job_id: str | None = None) -> int:
         """スキャン結果の項目だけを、URL の行（id）ごとに更新する。更新した行数を返す。

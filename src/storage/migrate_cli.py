@@ -9,7 +9,7 @@
 移行のあと、`--base-dir` 配下の `users/<プロファイル>/cheacker_url.json` と `users/<プロファイル>/config.yaml` を、
 プロファイルごとに一度だけ DB へ取り込む（取り込んだファイルは名前に `.imported` が付く。共通の `users/config.yaml` は
 取り込まない）。ドライランでは、取り込む予定のファイルを表示するだけで変更しない。
-管理用 CLI（ADR-004 の D-7）を作るときは、この処理を呼ぶ。
+管理用 CLI（``storage.admin_cli`` の ``migrate``、ADR-004 の D-7）は、この処理を引数ごと呼ぶ。
 """
 
 from __future__ import annotations
