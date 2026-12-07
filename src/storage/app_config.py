@@ -21,7 +21,7 @@ SCHEMA_PATH = Path(__file__).resolve().parents[2] / "config" / "config_schema.js
 _PROFILE_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 RESERVED_PROFILES = frozenset({"sample"})
 
-# 廃止した項目。取り込みでは捨てて警告し、互換の PUT では比べる前に取り除く（一元定義ファイルには載せない）
+# 廃止した項目。取り込みでは捨てて警告する（一元定義ファイルには載せない）
 REMOVED_ITEMS: dict[str, tuple[str, ...]] = {"screenshot": ("temporary_dir", "permanent_dir")}
 
 _TYPES = ("integer", "number", "string", "boolean")
@@ -154,12 +154,6 @@ def validate_section(section: str, value: Any) -> dict[str, Any]:
     if errors:
         raise ConfigValidationError(errors)
     return dict(value)
-
-
-def strip_removed_items(section: str, value: dict[str, Any]) -> dict[str, Any]:
-    """廃止した項目を取り除いた写しを返す。"""
-    removed = REMOVED_ITEMS.get(section, ())
-    return {key: item for key, item in value.items() if key not in removed}
 
 
 def clean_imported_section(section: str, value: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:

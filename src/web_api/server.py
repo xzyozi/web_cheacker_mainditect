@@ -531,49 +531,6 @@ async def _handle_patch_config(request: web.Request) -> web.Response:
     return web.json_response(_config_response(profile, resolved))
 
 
-async def _handle_put_config(request: web.Request) -> web.Response:
-    """非推奨（互換のため残す）。画面が PATCH に移る次の変更で削除する。
-
-    送られた各節を今効いている値と比べ、違う節だけを版番号を確かめずに書く。古い画面が送る
-    ``screenshot.temporary_dir`` などの廃止した項目は、比べる前に取り除く。
-    """
-    profile = request.match_info["profile"]
-    profile_dir = _resolve_profile_dir(request.app[BASE_DIR_KEY], profile)
-    if profile_dir is None:
-        return web.json_response({"error": "profile_not_found"}, status=404)
-
-    try:
-        body = await request.json()
-    except ValueError:
-        return web.json_response({"error": "invalid_json"}, status=400)
-    if not isinstance(body, dict):
-        return web.json_response({"error": "invalid_payload"}, status=400)
-
-    raw_config = body.get("config", body)
-    if not isinstance(raw_config, dict):
-        return web.json_response({"error": "invalid_config"}, status=400)
-
-    unsupported = _unsupported_sections_response(raw_config)
-    if unsupported is not None:
-        return unsupported
-    for sec, val in raw_config.items():
-        if not isinstance(val, dict):
-            return web.json_response({"error": "invalid_section_type", "section": sec}, status=400)
-
-    store = request.app[STORE_KEY]
-    common_path = _common_config_path(request)
-
-    def _replace() -> ProfileConfig:
-        _import_legacy_config_file(store, profile, profile_dir)
-        return store.replace_changed_sections(profile, raw_config, common_path)
-
-    try:
-        resolved = await asyncio.to_thread(_replace)
-    except ConfigValidationError as e:
-        return web.json_response({"error": "invalid_config_value", "details": e.errors}, status=400)
-    return web.json_response(_config_response(profile, resolved))
-
-
 async def _handle_get_image(request: web.Request) -> web.StreamResponse:
     profile = request.match_info["profile"]
     filename = request.match_info["filename"]
@@ -1020,7 +977,6 @@ def create_app(
             web.get(f"{p}/api/profiles/{{profile}}/config", _handle_get_config),
             web.patch(f"{p}/api/profiles/{{profile}}/config", _handle_patch_config),
             # 非推奨: 画面が PATCH に移る次の変更で削除する
-            web.put(f"{p}/api/profiles/{{profile}}/config", _handle_put_config),
             web.get(f"{p}/api/profiles/{{profile}}/images/{{filename}}", _handle_get_image),
             web.get(f"{p}/api/profiles/{{profile}}/scans", _handle_list_profile_scans),
             web.post(f"{p}/api/profiles/{{profile}}/scans", _handle_start_scan),

@@ -380,31 +380,6 @@ def test_concurrent_saves_with_the_same_revision_let_only_one_win(store, common)
 
 
 # ----------------------------------------------------------------------
-# 互換の PUT
-# ----------------------------------------------------------------------
-
-
-def test_replace_changed_sections_writes_only_sections_that_differ(store, common):
-    resolved = store.replace_changed_sections(
-        "jav",
-        {
-            "scan": {"worker_threads": 5},  # 共通の設定と同じ: 書かない
-            "screenshot": {"enabled": True, "temporary_dir": "C:/tmp"},  # 古い画面が送る項目は取り除く
-        },
-        common,
-    )
-    assert resolved.sections["scan"].source == "common"
-    assert resolved.sections["scan"].revision is None
-    assert resolved.sections["screenshot"].source == "profile"
-    assert resolved.config["screenshot"] == {"enabled": True}
-
-    with pytest.raises(ConfigValidationError):
-        store.replace_changed_sections("jav", {"gmail": {"password": "x"}}, common)
-    with pytest.raises(ConfigValidationError):
-        store.replace_changed_sections("jav", {"scan": {"worker_threads": 0}}, common)
-
-
-# ----------------------------------------------------------------------
 # 取り込み
 # ----------------------------------------------------------------------
 

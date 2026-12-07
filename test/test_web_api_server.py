@@ -155,25 +155,30 @@ async def test_profile_urls_config_images_and_logs_crud_and_security(tmp_path):
         )
         assert del_res.status == 200
 
-        # 設定の読み取り（共通設定へフォールバック）と、互換の PUT による更新（DB へ保存し、ファイルは書かない）
+        # 設定の読み取り（共通設定へフォールバック）と、PATCH による更新（DB へ保存し、ファイルは書かない）
         cfg_get = await client.get("/api/profiles/jav/config", headers=headers)
         assert cfg_get.status == 200
         assert (await cfg_get.json())["source"] == "common"
 
-        cfg_put = await client.put(
+        cfg_patch = await client.patch(
             "/api/profiles/jav/config",
             headers=headers,
-            json={"config": {"scan": {"worker_threads": 3}, "screenshot": {"enabled": True}}},
+            json={
+                "sections": {
+                    "scan": {"revision": None, "value": {"worker_threads": 3}},
+                    "screenshot": {"revision": None, "value": {"enabled": True}},
+                }
+            },
         )
-        assert cfg_put.status == 200
-        assert (await cfg_put.json())["source"] == "profile"
+        assert cfg_patch.status == 200
+        assert (await cfg_patch.json())["source"] == "profile"
         assert not (base / "users" / "jav" / "config.yaml").exists()
 
         # 未知の設定セクションは 400（mail 等を書き込ませない）
-        bad_cfg = await client.put(
+        bad_cfg = await client.patch(
             "/api/profiles/jav/config",
             headers=headers,
-            json={"config": {"gmail": {"password": "hack"}}},
+            json={"sections": {"gmail": {"revision": None, "value": {"password": "hack"}}}},
         )
         assert bad_cfg.status == 400
 
@@ -486,43 +491,20 @@ async def test_patch_config_rejects_bad_requests_without_saving(tmp_path, payloa
 
 
 @pytest.mark.asyncio
-async def test_put_config_is_kept_for_compatibility_and_writes_only_changed_sections(tmp_path):
+async def test_put_config_route_is_removed_and_returns_405(tmp_path):
     base = _setup_workspace(tmp_path)
-    headers = {"Authorization": "Bearer tok-put"}
-    app = create_app(base_dir=base, auth_config=AuthConfig(static_token="tok-put"))
+    headers = {"Authorization": "Bearer tok-put-removed"}
+    app = create_app(base_dir=base, auth_config=AuthConfig(static_token="tok-put-removed"))
 
     async with TestClient(TestServer(app)) as client:
         res = await client.put(
-            "/api/profiles/jav/config",
-            headers=headers,
-            json={
-                "config": {
-                    "scan": {"worker_threads": 2},  # 共通の設定と同じ: 書かない
-                    "notification": {"type": "none"},  # 共通の設定と同じ: 書かない
-                    "screenshot": {"enabled": True, "temporary_dir": "C:/tmp/old-ui"},  # 古い画面が送る項目
-                }
-            },
+            "/api/profiles/jav/config", headers=headers, json={"config": {"screenshot": {"enabled": True}}}
         )
-        assert res.status == 200
-        body = await res.json()
-        assert body["sections"]["scan"] == {"source": "common", "revision": None}
-        assert body["sections"]["notification"] == {"source": "common", "revision": None}
-        assert body["sections"]["screenshot"]["source"] == "profile"
-        assert body["config"]["screenshot"] == {"enabled": True}
-        assert body["source"] == "profile"
-
-        # 版番号を確かめずに書く（PATCH の版番号と関係なく上書きされる）
-        res2 = await client.put("/api/profiles/jav/config", headers=headers, json={"screenshot": {"enabled": False}})
-        assert res2.status == 200
-        assert (await res2.json())["sections"]["screenshot"]["revision"] > body["sections"]["screenshot"]["revision"]
-
-        bad = await client.put(
-            "/api/profiles/jav/config", headers=headers, json={"config": {"scan": {"worker_threads": 0}}}
-        )
-        assert bad.status == 400
-        assert (await bad.json())["error"] == "invalid_config_value"
-        bad_type = await client.put("/api/profiles/jav/config", headers=headers, json={"config": {"scan": 1}})
-        assert bad_type.status == 400
+        assert res.status == 405
+        # 何も保存されない
+        after = await (await client.get("/api/profiles/jav/config", headers=headers)).json()
+        assert after["source"] == "common"
+        assert {s["revision"] for s in after["sections"].values()} == {None}
 
 
 @pytest.mark.asyncio
@@ -557,8 +539,12 @@ async def test_unreadable_profile_config_refuses_scan_but_config_endpoints_still
             json={"sections": {"screenshot": {"revision": None, "value": {"enabled": True}}}},
         )
         assert patched.status == 200
-        put = await client.put("/api/profiles/jav/config", headers=headers, json={"scan": {"worker_threads": 3}})
-        assert put.status == 200
+        patched_scan = await client.patch(
+            "/api/profiles/jav/config",
+            headers=headers,
+            json={"sections": {"scan": {"revision": None, "value": {"worker_threads": 3}}}},
+        )
+        assert patched_scan.status == 200
         assert profile_cfg.read_text(encoding="utf-8") == "scan: [\n"
 
         # 直したあとは取り込まれてスキャンできる（保存済みの節は DB の行を残す）

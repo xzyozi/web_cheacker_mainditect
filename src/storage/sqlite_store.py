@@ -27,7 +27,6 @@ from .app_config import (
     default_section,
     load_schema,
     section_errors,
-    strip_removed_items,
     validate_profile_name,
     validate_section,
 )
@@ -761,52 +760,6 @@ class SQLiteStateStore:
                 conn.execute("COMMIT")
             except ConfigRevisionConflictError:
                 raise
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
-        return _resolve_config(profile, rows, common)
-
-    def replace_changed_sections(
-        self,
-        profile: str,
-        config: Mapping[str, Any],
-        common_config_path: str | Path,
-    ) -> ProfileConfig:
-        """互換の PUT: 送られた各節を今効いている値と比べ、違う節だけを版番号を確かめずに書く。
-
-        廃止した項目（``screenshot.temporary_dir`` など、古い画面が送る）は比べる前に取り除く。
-        次の画面側の変更で PUT を削除したら、このメソッドも削除する（非推奨）。
-        """
-        validate_profile_name(profile)
-        allowed = allowed_sections()
-        errors: list[str] = []
-        values: dict[str, dict[str, Any]] = {}
-        for section, raw_value in config.items():
-            if section not in allowed:
-                errors.append(f"{section} is not an allowed section.")
-                continue
-            if not isinstance(raw_value, dict):
-                errors.append(f"{section} must be an object.")
-                continue
-            try:
-                values[section] = validate_section(section, strip_removed_items(section, raw_value))
-            except ConfigValidationError as exc:
-                errors.extend(exc.errors)
-        if errors:
-            raise ConfigValidationError(errors)
-
-        common = _read_common_config(Path(common_config_path))
-        now = _utc_now_iso()
-        with closing(self._connect()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                rows = self._read_config_rows(conn, profile)
-                current = _resolve_config(profile, rows, common)
-                for section, value in values.items():
-                    if current.sections[section].value != value:
-                        self._write_config_section(conn, profile, section, value, now)
-                rows = self._read_config_rows(conn, profile)
-                conn.execute("COMMIT")
             except Exception:
                 conn.execute("ROLLBACK")
                 raise
