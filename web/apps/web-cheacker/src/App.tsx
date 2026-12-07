@@ -18,7 +18,13 @@ import {
   useControlSync,
 } from "@ops-ui/kit";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { type ProfileConfigResponse, type WatchedUrlRecord, WebCheackerApi } from "./api/webCheackerApi.js";
+import {
+  ConfigRevisionConflictError,
+  type ProfileConfigResponse,
+  type WatchedUrlRecord,
+  WebCheackerApi,
+} from "./api/webCheackerApi.js";
+import { buildSectionPatches } from "./configPatch.js";
 import { WEB_CHEACKER_CONFIG_SCHEMA } from "./schema/configSchema.js";
 import { compareTimestampDesc, deriveScanStatus } from "./urlListView.js";
 
@@ -413,10 +419,23 @@ function AuthenticatedConsole({
           sourceLabel={configState.source}
           saving={savingConfig}
           onSave={async (nextCfg) => {
+            const patches = buildSectionPatches(
+              WEB_CHEACKER_CONFIG_SCHEMA,
+              configState.config,
+              configState.sections,
+              nextCfg,
+            );
+            if (Object.keys(patches).length === 0) return;
             setSavingConfig(true);
             try {
-              const saved = await api.saveConfig(selectedProfile, nextCfg);
+              const saved = await api.patchConfig(selectedProfile, patches);
               setConfigState(saved);
+            } catch (err) {
+              if (err instanceof ConfigRevisionConflictError) {
+                // 他の端末の変更を取り込んでから、利用者に確認し直してもらう
+                setConfigState(await api.getConfig(selectedProfile));
+              }
+              throw err;
             } finally {
               setSavingConfig(false);
             }
