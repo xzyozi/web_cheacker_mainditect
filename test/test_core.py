@@ -1,10 +1,18 @@
 from unittest.mock import AsyncMock, MagicMock
 
+from aiohttp import ClientError
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 import pytest
 
 from content_extractor import playwright_helpers
-from content_extractor.core import _escape_css_selector_colons, extract_main_content, quick_extract_content
+from content_extractor.core import (
+    _escape_css_selector_colons,
+    extract_main_content,
+    quick_extract_content,
+    run_full_scan_standalone,
+    run_quick_scan_standalone,
+)
 from content_extractor.dom_treeSt import DOMTreeSt
 from content_extractor.web_type_chk import WebType
 
@@ -709,3 +717,123 @@ async def test_quick_extract_content_returns_none_when_all_selectors_raise_playw
     assert mock_page.wait_for_selector.await_count == 2
     mock_make_tree.assert_not_awaited()
     mock_context.close.assert_awaited_once()
+
+
+def _patch_extract_flow(mocker, tree, *, dimensions=None):
+    mocker.patch("content_extractor.core.is_url_allowed", new_callable=AsyncMock, return_value=True)
+    mocker.patch("content_extractor.core.setup_page", new_callable=AsyncMock, return_value=AsyncMock())
+    mocker.patch("content_extractor.core.close_page", new_callable=AsyncMock)
+    mocker.patch(
+        "content_extractor.core.adjust_page_view",
+        new_callable=AsyncMock,
+        return_value=dimensions or {"width": 1000, "height": 800},
+    )
+    mocker.patch("content_extractor.core.make_tree", new_callable=AsyncMock, return_value=tree)
+
+
+@pytest.mark.asyncio
+async def test_extract_main_content_merges_arg_webtype_priority_and_sets_primary_selector(
+    mocker, mock_browser, dom_tree_fixture
+):
+    """arg_webtype の優先度比較・子の先頭セレクタ昇格を通過する。"""
+    _patch_extract_flow(mocker, dom_tree_fixture[0])
+    mocker.patch("content_extractor.core.save_json")
+    mocker.patch("content_extractor.core.ensure_unique_selector", new_callable=AsyncMock, return_value="")
+
+    child_with_selector = DOMTreeSt(tag="section", css_selector="section.lead", score=92, depth=2)
+    top_node = DOMTreeSt(tag="main", css_selector="", score=90, depth=1)
+    mock_scorer = MagicMock()
+    mock_scorer.find_candidates.return_value = [top_node]
+    mocker.patch("content_extractor.core.MainContentScorer", return_value=mock_scorer)
+    mocker.patch(
+        "content_extractor.core.rescore_main_content_with_children",
+        side_effect=[[top_node, child_with_selector], []],
+    )
+
+    mock_chk = MagicMock()
+    mock_chk.webtype_chk.return_value = "plane"
+    mock_chk.next_url = None
+    mocker.patch("content_extractor.core.WebTypeCHK", return_value=mock_chk)
+
+    # arg_webtype="page_changer" は priority(page_changer) > priority(plane) なので維持される
+    res_keep = await extract_main_content("http://mock.url", mock_browser, arg_webtype="page_changer")
+    assert res_keep is not None
+    assert res_keep.web_type == "page_changer"
+    assert res_keep.css_selector == "section.lead"
+
+    # current="page_changer" > arg_webtype="plane" なら current が勝つ
+    mock_chk.webtype_chk.return_value = "page_changer"
+    mocker.patch(
+        "content_extractor.core.rescore_main_content_with_children",
+        side_effect=[[top_node, child_with_selector], []],
+    )
+    res_upgrade = await extract_main_content("http://mock.url", mock_browser, arg_webtype="plane")
+    assert res_upgrade is not None
+    assert res_upgrade.web_type == "page_changer"
+
+
+@pytest.mark.asyncio
+async def test_extract_main_content_handles_timeout_http_and_os_errors(mocker, mock_browser, dom_tree_fixture):
+    mocker.patch("content_extractor.core.is_url_allowed", new_callable=AsyncMock, return_value=True)
+    mocker.patch("content_extractor.core.close_page", new_callable=AsyncMock)
+
+    for exc in (PlaywrightTimeoutError("timed out"), ClientError("http err"), OSError("disk err")):
+        mocker.patch("content_extractor.core.setup_page", new_callable=AsyncMock, side_effect=exc)
+        assert await extract_main_content("http://mock.url", mock_browser) is None
+
+
+@pytest.mark.asyncio
+async def test_extract_main_content_returns_none_when_find_candidates_is_empty(mocker, mock_browser, dom_tree_fixture):
+    _patch_extract_flow(mocker, dom_tree_fixture[0])
+    mock_chk = MagicMock()
+    mock_chk.webtype_chk.return_value = "plane"
+    mock_chk.next_url = None
+    mocker.patch("content_extractor.core.WebTypeCHK", return_value=mock_chk)
+    mock_scorer = MagicMock()
+    mock_scorer.find_candidates.return_value = []
+    mocker.patch("content_extractor.core.MainContentScorer", return_value=mock_scorer)
+
+    assert await extract_main_content("http://mock.url", mock_browser) is None
+
+
+@pytest.mark.asyncio
+async def test_quick_extract_empty_selectors_and_goto_timeout(mocker, mock_browser):
+    full_fallback = mocker.patch(
+        "content_extractor.core.extract_main_content", new_callable=AsyncMock, return_value=None
+    )
+    assert await quick_extract_content("http://mock.url", mock_browser, [], "plane") is None
+    full_fallback.assert_awaited_once()
+
+    mocker.patch("content_extractor.core.is_url_allowed", new_callable=AsyncMock, return_value=True)
+    mock_context = AsyncMock()
+    mock_page = AsyncMock()
+    mock_browser.new_context.return_value = mock_context
+    mock_context.new_page.return_value = mock_page
+    mock_page.goto.side_effect = PlaywrightTimeoutError("goto timeout")
+
+    assert await quick_extract_content("http://mock.url", mock_browser, ["main"], "plane") is None
+    mock_context.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_standalone_scan_wrappers_launch_and_close_browser(mocker):
+    mock_browser = AsyncMock()
+    mock_playwright = AsyncMock()
+    mock_playwright.chromium.launch = AsyncMock(return_value=mock_browser)
+    mock_cm = MagicMock()
+    mock_cm.__aenter__ = AsyncMock(return_value=mock_playwright)
+    mock_cm.__aexit__ = AsyncMock(return_value=None)
+    mocker.patch("content_extractor.core.async_playwright", return_value=mock_cm)
+
+    mock_extract = mocker.patch(
+        "content_extractor.core.extract_main_content", new_callable=AsyncMock, return_value="full"
+    )
+    mock_quick = mocker.patch(
+        "content_extractor.core.quick_extract_content", new_callable=AsyncMock, return_value="quick"
+    )
+
+    assert await run_full_scan_standalone("http://mock.url", arg_webtype="plane") == "full"
+    assert await run_quick_scan_standalone("http://mock.url", ["main"], "plane") == "quick"
+    mock_extract.assert_awaited_once_with("http://mock.url", mock_browser, arg_webtype="plane")
+    mock_quick.assert_awaited_once_with("http://mock.url", mock_browser, ["main"], "plane")
+    assert mock_browser.close.await_count == 2

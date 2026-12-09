@@ -1,6 +1,5 @@
 import asyncio
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 import hashlib
 import html
 import json
@@ -15,7 +14,6 @@ from typing import Any
 
 import pandas as pd
 from playwright.async_api import Browser, async_playwright
-import requests
 import yaml
 
 # +----------------------------------------------------------------
@@ -42,9 +40,7 @@ from utils.setup_logger import setup_logger
 # + Constant definition
 # +----------------------------------------------------------------
 SCRIPT_PATH = os.path.dirname(os.path.abspath(__file__))
-SAVE_CSV_DIR_PATH = os.path.join(SCRIPT_PATH, "./data/cheacker_url.csv")
 SAVE_JSON_DIR_PATH = os.path.join(SCRIPT_PATH, "./data/json/")
-USER_DIR_PATH = os.path.join(SCRIPT_PATH, "./user")
 
 # カレントディレクトリをpythonパスに追加する
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
@@ -273,58 +269,6 @@ def safe_parse_datetime(date_str: str) -> datetime:
     return datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
-# +----------------------------------------------------------------
-#   Last-Modified function
-# +----------------------------------------------------------------
-def get_last_modified(url: str) -> str | None:
-    """
-    URLのLast-Modifiedヘッダを取得し、単純な文字列として返す。
-    タイムゾーンは考慮せず、日付と時刻の文字列表現として扱う。
-    """
-    try:
-        # タイムアウトを設定して、応答がない場合に長時間待たないようにする
-        response = requests.head(url, timeout=10)
-        response.raise_for_status()  # 200番台以外のステータスコードで例外を発生
-
-        last_modified_header = response.headers.get("Last-Modified")
-        if last_modified_header:
-            # 例: "Wed, 21 Oct 2015 07:28:00 GMT" -> datetimeオブジェクトに変換
-            dt_object = parsedate_to_datetime(last_modified_header)
-            # datetimeオブジェクトを単純な文字列にフォーマットして返す
-            return dt_object.strftime("%Y-%m-%d %H:%M:%S")
-
-    except requests.RequestException as e:
-        logger.debug(f"Could not get Last-Modified for {url}: {e}")
-    except (TypeError, ValueError) as e:
-        logger.debug(f"Could not parse Last-Modified header for {url}: {e}")
-
-    return None
-
-
-# + ----------------------------------------------------------------
-#  remove encoded chars
-# + ----------------------------------------------------------------
-def remove_encoded_chars(url):
-    encoded_pattern = r"%[0-9A-F]{2}"
-    cleaned_url = re.sub(encoded_pattern, "", url)
-    return cleaned_url
-
-
-# +----------------------------------------------------------------
-# csv function
-# +----------------------------------------------------------------
-
-CSV_COLUMN = {
-    "url": 0,  # scraping url
-    "run_code": 1,  # datetime for code of the run for
-    "result_vl": 2,
-    "updated_datetime": 3,
-    "full_scan_datetime": 4,
-    "css_selector_list": 5,
-    "web_page_type": 6,
-}
-
-
 # スキャンが書く項目。save_data は、この項目が読み込み時や前回の保存時から変わった行だけを書く
 SCAN_STATE_KEYS = (
     "url",
@@ -363,18 +307,6 @@ class DataManager:
 
     def get_record_as_dict(self, index: int) -> dict:
         return self.df.loc[index].to_dict()
-
-    def update_record_from_dom_tree(self, index: int, dom_tree: DOMTreeSt):
-        record = {
-            "result_vl": hashlib.sha256(str(dom_tree.links).encode()).hexdigest(),
-            "updated_datetime": get_Strdatetime(),
-            "css_selector_list": dom_tree.css_selector_list,
-            "web_page_type": dom_tree.web_type,
-            "url": dom_tree.url,
-        }
-        for key, value in record.items():
-            self.df.at[index, key] = value
-        logger.info(f" ## update ## - index : {index}")
 
     def update_scan_metadata(self, index: int, dom_tree: DOMTreeSt) -> None:
         """
