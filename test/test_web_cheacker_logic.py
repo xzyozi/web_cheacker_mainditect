@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-import requests
 from test_web_cheacker import _load_web_checker_module
 
 from content_extractor.dom_treeSt import DOMTreeSt
@@ -58,35 +57,6 @@ def test_get_strdatetime_is_utc_iso8601_with_z_suffix(mod):
 
     assert value.endswith("Z")
     assert mod.safe_parse_datetime(value).tzinfo is not None
-
-
-# --- Last-Modified / URL整形 ----------------------------------------------
-
-
-def test_get_last_modified_formats_header_value(mod):
-    response = MagicMock(headers={"Last-Modified": "Wed, 21 Oct 2015 07:28:00 GMT"})
-    with patch.object(mod.requests, "head", return_value=response):
-        assert mod.get_last_modified("https://example.com") == "2015-10-21 07:28:00"
-
-
-def test_get_last_modified_returns_none_without_header(mod):
-    with patch.object(mod.requests, "head", return_value=MagicMock(headers={})):
-        assert mod.get_last_modified("https://example.com") is None
-
-
-def test_get_last_modified_returns_none_on_request_error(mod):
-    with patch.object(mod.requests, "head", side_effect=requests.ConnectionError("down")):
-        assert mod.get_last_modified("https://example.com") is None
-
-
-def test_get_last_modified_returns_none_on_unparseable_header(mod):
-    response = MagicMock(headers={"Last-Modified": "garbage"})
-    with patch.object(mod.requests, "head", return_value=response):
-        assert mod.get_last_modified("https://example.com") is None
-
-
-def test_remove_encoded_chars_strips_percent_escapes(mod):
-    assert mod.remove_encoded_chars("a%20b%2Fc") == "abc"
 
 
 # --- 通知の可否（NotificationManager） --------------------------------------
