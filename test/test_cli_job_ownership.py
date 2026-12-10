@@ -15,18 +15,17 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from test_web_cheacker import _load_web_checker_module, _mock_playwright
+from test_web_cheacker import _mock_playwright
 import yaml
 
+from scanner import DataManager, JobHeartbeat, NotificationManager, main
+import scanner.job_runner as scanner_job_runner
+import scanner.profile as scanner_profile
+import scanner.runner as scanner_runner
 from storage import JobLostError, JobNotOwnedError, ScanAlreadyRunningError, SQLiteStateStore, sqlite_store
 from storage.exit_codes import EXIT_JOB_LOST, EXIT_SCAN_ALREADY_RUNNING
 
 ROOT = Path(__file__).resolve().parent.parent
-
-
-@pytest.fixture(scope="module")
-def mod():
-    return _load_web_checker_module()
 
 
 def _setup(tmp_path: Path, monkeypatch) -> SQLiteStateStore:
@@ -60,17 +59,16 @@ def _setup(tmp_path: Path, monkeypatch) -> SQLiteStateStore:
 class _Env:
     """テストの共通の準備: 偽のブラウザ・偽のメール送信・強制終了の記録。"""
 
-    def __init__(self, tmp_path: Path, monkeypatch, mod) -> None:
+    def __init__(self, tmp_path: Path, monkeypatch) -> None:
         self.store = _setup(tmp_path, monkeypatch)
-        self.mod = mod
         self.mails: list[dict] = []
         self.forced_exits: list[int] = []
-        _mock_playwright(monkeypatch, mod)
-        monkeypatch.setattr(mod, "send_email", lambda *a, **k: self.mails.append(k))
-        monkeypatch.setattr(mod, "_force_exit", self.forced_exits.append)
+        _mock_playwright(monkeypatch)
+        monkeypatch.setattr(scanner_profile, "send_email", lambda *a, **k: self.mails.append(k))
+        monkeypatch.setattr(scanner_job_runner, "_force_exit", self.forced_exits.append)
 
     def patch_process_url(self, monkeypatch, fake) -> None:
-        monkeypatch.setattr(self.mod, "process_url_async", fake)
+        monkeypatch.setattr(scanner_runner, "process_url_async", fake)
 
     def only_job(self) -> dict:
         jobs = self.store.list_jobs("jav")
@@ -82,8 +80,8 @@ class _Env:
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch, mod) -> _Env:
-    return _Env(tmp_path, monkeypatch, mod)
+def env(tmp_path, monkeypatch) -> _Env:
+    return _Env(tmp_path, monkeypatch)
 
 
 async def _changed_hash(url, index_num, data_manager, error_list, config, semaphore, browser):
@@ -105,7 +103,7 @@ async def test_direct_run_registers_a_cli_job_and_finishes_it_as_succeeded(env, 
 
     env.patch_process_url(monkeypatch, fake_process_url)
 
-    await env.mod.main()
+    await main()
 
     assert seen_while_running[0]["status"] == "running"
     assert seen_while_running[0]["trigger_source"] == "cli"
@@ -125,7 +123,7 @@ async def test_job_id_from_the_environment_is_adopted_instead_of_creating_a_new_
     monkeypatch.setenv("WCM_JOB_ID", web_job["id"])
     env.patch_process_url(monkeypatch, _changed_hash)
 
-    await env.mod.main()
+    await main()
 
     job = env.only_job()
     assert job["id"] == web_job["id"]
@@ -147,7 +145,7 @@ async def test_job_id_that_cannot_be_adopted_stops_with_exit_code_83_before_scan
     for bad_id in ("no-such-job", other["id"]):  # 存在しない、別のプロファイルのジョブ
         monkeypatch.setenv("WCM_JOB_ID", bad_id)
         with pytest.raises(JobNotOwnedError) as excinfo:
-            await env.mod.main()
+            await main()
         assert excinfo.value.exit_code == EXIT_JOB_LOST == 83
 
     assert ran == [] and env.mails == []
@@ -166,7 +164,7 @@ async def test_already_running_job_stops_with_exit_code_82_and_names_the_running
     env.patch_process_url(monkeypatch, fake_process_url)
 
     with pytest.raises(ScanAlreadyRunningError) as excinfo:
-        await env.mod.main()
+        await main()
 
     assert excinfo.value.exit_code == EXIT_SCAN_ALREADY_RUNNING == 82
     assert excinfo.value.job_id == running["id"]
@@ -184,7 +182,7 @@ async def test_stale_job_of_the_same_profile_is_taken_over_by_a_direct_run(env, 
         )
     env.patch_process_url(monkeypatch, _changed_hash)
 
-    await env.mod.main()
+    await main()
 
     assert env.store.get_job(stale["id"])["status"] == "failed"
     jobs = env.store.list_jobs("jav")
@@ -199,7 +197,7 @@ async def test_failure_marks_the_job_failed_with_a_reason_and_keeps_the_exceptio
     env.patch_process_url(monkeypatch, exploding_process_url)
 
     with pytest.raises(RuntimeError, match="scan blew up"):
-        await env.mod.main()
+        await main()
 
     job = env.only_job()
     assert job["status"] == "failed"
@@ -212,10 +210,10 @@ async def test_keyboard_interrupt_marks_the_job_failed_as_interrupted(env, monke
     async def interrupted_scan(*args, **kwargs):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(env.mod, "_scan", interrupted_scan)
+    monkeypatch.setattr(scanner_runner, "_scan", interrupted_scan)
 
     with pytest.raises(KeyboardInterrupt):
-        await env.mod.main()
+        await main()
 
     job = env.only_job()
     assert job["status"] == "failed"
@@ -230,8 +228,8 @@ async def test_cancellation_marks_the_job_failed_as_interrupted(env, monkeypatch
         started.set()
         await asyncio.sleep(60)
 
-    monkeypatch.setattr(env.mod, "_scan", waiting_scan)
-    task = asyncio.create_task(env.mod.main())
+    monkeypatch.setattr(scanner_runner, "_scan", waiting_scan)
+    task = asyncio.create_task(main())
     await started.wait()
 
     task.cancel()
@@ -251,15 +249,15 @@ async def test_finishing_does_not_overwrite_a_job_that_was_already_failed(env, m
         pass  # 変更なし。保存もメールもない
 
     env.patch_process_url(monkeypatch, fake_process_url)
-    original_scan = env.mod._scan
+    original_scan = scanner_runner._scan
 
     async def scan_then_fail_job(store, profile, job_id, *args, **kwargs):
         await original_scan(store, profile, job_id, *args, **kwargs)
         store.fail_stale_jobs(-1, "failed by the server while finishing")
 
-    monkeypatch.setattr(env.mod, "_scan", scan_then_fail_job)
+    monkeypatch.setattr(scanner_runner, "_scan", scan_then_fail_job)
 
-    await env.mod.main()  # 例外にならない
+    await main()  # 例外にならない
 
     job = env.only_job()
     assert job["status"] == "failed"
@@ -290,7 +288,7 @@ async def test_heartbeat_thread_touches_the_job_periodically_off_the_event_loop(
 
     env.patch_process_url(monkeypatch, slow_process_url)
 
-    await env.mod.main()
+    await main()
 
     assert len(touch_threads) >= 3
     assert all(name.startswith("job-heartbeat-") for name in touch_threads)
@@ -298,7 +296,7 @@ async def test_heartbeat_thread_touches_the_job_periodically_off_the_event_loop(
     assert env.only_job()["status"] == "succeeded"
 
 
-def test_heartbeat_keeps_running_when_touch_raises_temporarily(mod):
+def test_heartbeat_keeps_running_when_touch_raises_temporarily():
     class FlakyStore:
         def __init__(self) -> None:
             self.calls = 0
@@ -312,7 +310,7 @@ def test_heartbeat_keeps_running_when_touch_raises_temporarily(mod):
     cancelled: list[object] = []
     loop = SimpleNamespace(call_soon_threadsafe=lambda cb, *a: cancelled.append(cb))
     store = FlakyStore()
-    heartbeat = mod.JobHeartbeat(store, "job-1", loop, SimpleNamespace(cancel=lambda: None), interval=0.01, grace=0.01)
+    heartbeat = JobHeartbeat(store, "job-1", loop, SimpleNamespace(cancel=lambda: None), interval=0.01, grace=0.01)
 
     heartbeat.start()
     deadline = time.monotonic() + 5
@@ -324,14 +322,14 @@ def test_heartbeat_keeps_running_when_touch_raises_temporarily(mod):
     assert heartbeat.lost is False and cancelled == []
 
 
-def test_heartbeat_forces_exit_83_when_the_scan_does_not_stop_after_the_job_is_lost(mod, monkeypatch):
+def test_heartbeat_forces_exit_83_when_the_scan_does_not_stop_after_the_job_is_lost(monkeypatch):
     forced: list[int] = []
-    monkeypatch.setattr(mod, "_force_exit", forced.append)
+    monkeypatch.setattr(scanner_job_runner, "_force_exit", forced.append)
     cancelled: list[object] = []
     task = SimpleNamespace(cancel=lambda: None)
     loop = SimpleNamespace(call_soon_threadsafe=lambda cb, *a: cancelled.append(cb))
     store = SimpleNamespace(touch_job=lambda job_id: False)
-    heartbeat = mod.JobHeartbeat(store, "job-1", loop, task, interval=0.01, grace=0.05)
+    heartbeat = JobHeartbeat(store, "job-1", loop, task, interval=0.01, grace=0.05)
 
     heartbeat.start()
     deadline = time.monotonic() + 5
@@ -344,12 +342,12 @@ def test_heartbeat_forces_exit_83_when_the_scan_does_not_stop_after_the_job_is_l
     assert forced == [83]
 
 
-def test_heartbeat_does_not_force_exit_when_the_scan_stops_within_the_grace_period(mod, monkeypatch):
+def test_heartbeat_does_not_force_exit_when_the_scan_stops_within_the_grace_period(monkeypatch):
     forced: list[int] = []
-    monkeypatch.setattr(mod, "_force_exit", forced.append)
+    monkeypatch.setattr(scanner_job_runner, "_force_exit", forced.append)
     loop = SimpleNamespace(call_soon_threadsafe=lambda cb, *a: None)
     store = SimpleNamespace(touch_job=lambda job_id: False)
-    heartbeat = mod.JobHeartbeat(store, "job-1", loop, SimpleNamespace(cancel=lambda: None), interval=0.01, grace=5.0)
+    heartbeat = JobHeartbeat(store, "job-1", loop, SimpleNamespace(cancel=lambda: None), interval=0.01, grace=5.0)
 
     heartbeat.start()
     deadline = time.monotonic() + 5
@@ -370,8 +368,8 @@ def test_heartbeat_does_not_force_exit_when_the_scan_stops_within_the_grace_peri
 async def test_cancelled_job_stops_the_scan_without_saving_or_mailing(env, monkeypatch):
     monkeypatch.setattr(sqlite_store, "JOB_HEARTBEAT_INTERVAL_SECONDS", 0.01)
     save_calls: list[int] = []
-    original_save = env.mod.DataManager.save_data
-    monkeypatch.setattr(env.mod.DataManager, "save_data", lambda self: (save_calls.append(1), original_save(self))[1])
+    original_save = DataManager.save_data
+    monkeypatch.setattr(DataManager, "save_data", lambda self: (save_calls.append(1), original_save(self))[1])
 
     async def cancelled_during_scan(url, index_num, data_manager, error_list, config, semaphore, browser):
         data_manager.df.at[index_num, "result_vl"] = "new_hash"
@@ -383,7 +381,7 @@ async def test_cancelled_job_stops_the_scan_without_saving_or_mailing(env, monke
 
     started = time.monotonic()
     with pytest.raises(JobLostError) as excinfo:
-        await env.mod.main()
+        await main()
 
     assert time.monotonic() - started < 20
     assert excinfo.value.exit_code == EXIT_JOB_LOST == 83
@@ -405,7 +403,7 @@ async def test_save_raises_job_lost_and_writes_nothing_when_the_job_was_cancelle
     env.patch_process_url(monkeypatch, cancelled_then_changed)
 
     with pytest.raises(JobLostError):
-        await env.mod.main()
+        await main()
 
     assert env.url_hash() == "old_hash"
     assert env.mails == []
@@ -414,7 +412,7 @@ async def test_save_raises_job_lost_and_writes_nothing_when_the_job_was_cancelle
 
 @pytest.mark.asyncio
 async def test_mail_is_not_sent_when_the_job_is_no_longer_running_just_before_sending(env, monkeypatch):
-    original_save = env.mod.DataManager.save_data
+    original_save = DataManager.save_data
     saves: list[int] = []
 
     def save_then_cancel_job(self):
@@ -423,11 +421,11 @@ async def test_mail_is_not_sent_when_the_job_is_no_longer_running_just_before_se
         if len(saves) == 2:  # 2回目の保存（通知の直前）のあとに、取り消される
             env.store.cancel_job(env.only_job()["id"], "cancelled before mail")
 
-    monkeypatch.setattr(env.mod.DataManager, "save_data", save_then_cancel_job)
+    monkeypatch.setattr(DataManager, "save_data", save_then_cancel_job)
     env.patch_process_url(monkeypatch, _changed_hash)
 
     with pytest.raises(JobLostError):
-        await env.mod.main()
+        await main()
 
     assert env.url_hash() == "new_hash"  # 取り消される前に保存した結果は残る
     assert env.mails == []
@@ -442,11 +440,11 @@ async def test_error_mail_is_not_sent_when_the_job_is_lost_after_the_update_mail
     async def update_notification_then_cancel(self, diff_urls, image_list):
         env.store.cancel_job(env.only_job()["id"], "cancelled between mails")
 
-    monkeypatch.setattr(env.mod.NotificationManager, "send_update_notification", update_notification_then_cancel)
+    monkeypatch.setattr(NotificationManager, "send_update_notification", update_notification_then_cancel)
     env.patch_process_url(monkeypatch, failing_url)
 
     with pytest.raises(JobLostError):
-        await env.mod.main()
+        await main()
 
     assert env.mails == []
 

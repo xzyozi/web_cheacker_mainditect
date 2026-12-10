@@ -79,3 +79,64 @@ def test_hash_cli_rejects_mismatch_and_empty_password(monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO("\n"))
     assert hash_cli.main(["--stdin"]) == 1
     assert "空のパスワード" in capsys.readouterr().err
+
+
+def test_hash_cli_interactive_matching_passwords(monkeypatch, capsys):
+    from web_api import hash_cli
+
+    answers = iter(["secret-123", "secret-123"])
+    monkeypatch.setattr("getpass.getpass", lambda _prompt: next(answers))
+
+    assert hash_cli.main([]) == 0
+    out = capsys.readouterr().out
+    assert "WCM_AUTH_PASSWORD_HASH='pbkdf2_sha256$200000$" in out
+    assert "WCM_TOKEN_SECRET='" in out
+
+
+def test_auth_config_from_env_invalid_ttl_and_plaintext_password():
+    cfg = AuthConfig.from_env({"WCM_AUTH_PASSWORD": "plain-secret", "WCM_TOKEN_TTL_SECONDS": "invalid"})
+    assert cfg.token_ttl_seconds == 86400
+    assert cfg.verify_password("") is False
+    assert cfg.verify_password("plain-secret") is True
+    assert cfg.verify_password("wrong") is False
+
+
+def test_verify_password_rejects_malformed_pbkdf2_hashes():
+    for bad_hash in (
+        "plain_without_dollars",
+        "sha256$100$00$00",
+        "pbkdf2_sha256$notanint$00$00",
+        "pbkdf2_sha256$10$zzzz$00",
+        "pbkdf2_sha256$0$00$00",
+    ):
+        cfg = AuthConfig(password_hash=bad_hash)
+        assert cfg.verify_password("candidate") is False
+
+
+def test_verify_bearer_token_rejects_malformed_payloads_even_with_valid_signature():
+    import base64
+    import hashlib
+    import hmac
+
+    secret = "signing-secret"
+    cfg = AuthConfig(password_plain="pw", token_secret=secret)
+
+    def _sign_encoded(encoded_payload: str) -> str:
+        sig = hmac.new(secret.encode("utf-8"), encoded_payload.encode("ascii"), hashlib.sha256).digest()
+        sig_b64 = base64.urlsafe_b64encode(sig).rstrip(b"=").decode("ascii")
+        return f"{encoded_payload}.{sig_b64}"
+
+    # トークン署名側の不正文字（UnicodeEncodeError / ValueError）
+    assert cfg.verify_bearer_token("abc.あ") is None
+    assert cfg.verify_bearer_token("a.b") is None
+
+    # 正しい HMAC だが payload が不正 UTF-8 / 不正 JSON / dict でない JSON / 空 subject
+    raw_cases = [
+        b"\xff\xfe",
+        b"{broken-json",
+        b"[1, 2, 3]",
+        b'{"sub": "", "exp": 9999999999}',
+    ]
+    for raw in raw_cases:
+        encoded = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+        assert cfg.verify_bearer_token(_sign_encoded(encoded), now=100.0) is None

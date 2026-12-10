@@ -1,24 +1,7 @@
 from typing import List
 
-from utils.setup_logger import setup_logger
-
 from .dom_treeSt import DOMTreeSt
 from .scorer import MainContentScorer
-
-logger = setup_logger("dom_utils")
-
-
-def print_content(content: DOMTreeSt) -> None:
-    """デバッグ用にコンテンツの詳細情報をログに出力します。"""
-    if content.score > 0:
-        logger.info(f"Tag: {content.tag}, Score: {content.score}, id: {content.id}")
-        logger.info(f"attributes: {content.attributes}")
-        logger.info(f"Rect: {content.rect}")
-        logger.info(f"depth: {content.depth}")
-        logger.info(f"css_selector: {content.css_selector}")
-        links_str = f"Links: {', '.join(content.links)}" if content.links else "リンクは見つかりませんでした"
-        logger.info(links_str)
-        logger.info("----------------------------------------------------------")
 
 
 def flatten_dom_tree(node: DOMTreeSt) -> List[DOMTreeSt]:

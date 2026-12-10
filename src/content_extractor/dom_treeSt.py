@@ -75,22 +75,6 @@ class DOMTreeSt:
             "is_empty_result": self.is_empty_result,
         }
 
-    def format_children(self) -> str:
-        """子要素の出力"""
-        infos = []
-        for child in self.children:
-            info = [
-                " child : ",
-                f"    Score: {child.score}",
-                f"    Rect: {child.rect}",
-                f"    Depth: {child.depth}",
-                f"    CSS Selector: {child.css_selector}",
-                f"    CSS Selector List: {child.css_selector_list}",
-            ]
-            infos.append("\n".join(info) + "\n" + "-" * 60)
-
-        return "\n".join(infos)
-
     def __repr__(self) -> str:
         """ノードの情報を見やすく表示"""
         info = [

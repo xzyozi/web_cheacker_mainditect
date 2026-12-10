@@ -1,35 +1,16 @@
 import asyncio
-import importlib.util
 import json
-import logging
 from pathlib import Path
 import sys
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import yaml
 
+from scanner import DataManager, NotificationManager, User, main, process_url_async
+import scanner.runner as scanner_runner
+import scanner.worker as scanner_worker
 from storage import SQLiteStateStore
-
-
-def _load_web_checker_module():
-    """`web-cheackerV3.py` をログファイル生成の副作用なしに読み込む。"""
-    module_path = Path(__file__).resolve().parent.parent / "src" / "web-cheackerV3.py"
-    test_logger = logging.getLogger("test_web_cheacker_v3_main")
-    test_logger.setLevel(logging.DEBUG)
-    test_logger.propagate = True
-
-    spec = importlib.util.spec_from_file_location("web_cheacker_v3_main_under_test", module_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    with patch("utils.setup_logger.setup_logger", return_value=test_logger):
-        spec.loader.exec_module(module)
-    return module
-
-
-@pytest.fixture(scope="module")
-def web_checker_module():
-    return _load_web_checker_module()
 
 
 def _setup_workspace(tmp_path: Path, temp_dir: Path) -> None:
@@ -80,9 +61,7 @@ def _import_config(tmp_path: Path) -> None:
     store.import_config_file_once("jav", tmp_path / "users" / "jav" / "config.yaml")
 
 
-def test_user_skips_mail_settings_when_email_notifications_are_disabled(
-    tmp_path: Path, monkeypatch, web_checker_module
-):
+def test_user_skips_mail_settings_when_email_notifications_are_disabled(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     user_dir = tmp_path / "users" / "jav"
     user_dir.mkdir(parents=True)
@@ -92,14 +71,12 @@ def test_user_skips_mail_settings_when_email_notifications_are_disabled(
     )
     _import_config(tmp_path)
 
-    user = web_checker_module.User("jav")
+    user = User("jav")
 
     assert user.yaml_file is None
 
 
-def test_user_requires_mail_settings_when_email_notifications_are_enabled(
-    tmp_path: Path, monkeypatch, web_checker_module
-):
+def test_user_requires_mail_settings_when_email_notifications_are_enabled(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     user_dir = tmp_path / "users" / "jav"
     user_dir.mkdir(parents=True)
@@ -110,10 +87,10 @@ def test_user_requires_mail_settings_when_email_notifications_are_enabled(
     _import_config(tmp_path)
 
     with pytest.raises(FileNotFoundError, match="mail.yaml"):
-        web_checker_module.User("jav")
+        User("jav")
 
 
-def _mock_playwright(monkeypatch, web_checker_module):
+def _mock_playwright(monkeypatch):
     """`async_playwright()` を実ブラウザを起動しないモックへ差し替える。"""
     mock_browser = AsyncMock()
     mock_playwright = MagicMock()
@@ -123,12 +100,12 @@ def _mock_playwright(monkeypatch, web_checker_module):
     mock_cm.__aenter__ = AsyncMock(return_value=mock_playwright)
     mock_cm.__aexit__ = AsyncMock(return_value=False)
 
-    monkeypatch.setattr(web_checker_module, "async_playwright", lambda: mock_cm)
+    monkeypatch.setattr(scanner_runner, "async_playwright", lambda: mock_cm)
     return mock_browser
 
 
 @pytest.mark.asyncio
-async def test_main_cleans_temp_dir_when_save_screenshot_raises(tmp_path, monkeypatch, web_checker_module):
+async def test_main_cleans_temp_dir_when_save_screenshot_raises(tmp_path, monkeypatch):
     """`save_screenshot` が例外を送出しても実行用一時フォルダが削除され、設定側パスは削除されない。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["web-cheackerV3.py", "jav"])
@@ -137,7 +114,7 @@ async def test_main_cleans_temp_dir_when_save_screenshot_raises(tmp_path, monkey
     sentinel = configured_dir / "keep.txt"
     sentinel.write_text("do-not-delete", encoding="utf-8")
     _setup_workspace(tmp_path, configured_dir)
-    mock_browser = _mock_playwright(monkeypatch, web_checker_module)
+    mock_browser = _mock_playwright(monkeypatch)
 
     captured_dirs: list[Path] = []
 
@@ -151,11 +128,11 @@ async def test_main_cleans_temp_dir_when_save_screenshot_raises(tmp_path, monkey
         (path_obj / "shot.png").write_bytes(b"png")
         raise RuntimeError("screenshot failed")
 
-    monkeypatch.setattr(web_checker_module, "process_url_async", fake_process_url)
-    monkeypatch.setattr(web_checker_module, "save_screenshot", fake_save_screenshot)
+    monkeypatch.setattr(scanner_runner, "process_url_async", fake_process_url)
+    monkeypatch.setattr(scanner_runner, "save_screenshot", fake_save_screenshot)
 
     with pytest.raises(RuntimeError, match="screenshot failed"):
-        await web_checker_module.main()
+        await main()
 
     assert len(captured_dirs) == 1
     assert not captured_dirs[0].exists()
@@ -164,14 +141,14 @@ async def test_main_cleans_temp_dir_when_save_screenshot_raises(tmp_path, monkey
 
 
 @pytest.mark.asyncio
-async def test_main_cleans_temp_dir_when_notification_raises(tmp_path, monkeypatch, web_checker_module):
+async def test_main_cleans_temp_dir_when_notification_raises(tmp_path, monkeypatch):
     """通知送信中に例外が発生した場合も、実行用一時フォルダが確実に削除される。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["web-cheackerV3.py", "jav"])
     configured_dir = tmp_path / "configured_dir_untouched"
     configured_dir.mkdir(parents=True)
     _setup_workspace(tmp_path, configured_dir)
-    mock_browser = _mock_playwright(monkeypatch, web_checker_module)
+    mock_browser = _mock_playwright(monkeypatch)
 
     captured_dirs: list[Path] = []
 
@@ -190,16 +167,16 @@ async def test_main_cleans_temp_dir_when_notification_raises(tmp_path, monkeypat
         assert captured_dirs[0].is_dir()
         raise RuntimeError("mail failed")
 
-    monkeypatch.setattr(web_checker_module, "process_url_async", fake_process_url)
-    monkeypatch.setattr(web_checker_module, "save_screenshot", fake_save_screenshot)
+    monkeypatch.setattr(scanner_runner, "process_url_async", fake_process_url)
+    monkeypatch.setattr(scanner_runner, "save_screenshot", fake_save_screenshot)
     monkeypatch.setattr(
-        web_checker_module.NotificationManager,
+        NotificationManager,
         "send_update_notification",
         fake_send_update_notification,
     )
 
     with pytest.raises(RuntimeError, match="mail failed"):
-        await web_checker_module.main()
+        await main()
 
     assert captured_dirs
     assert not captured_dirs[0].exists()
@@ -208,7 +185,7 @@ async def test_main_cleans_temp_dir_when_notification_raises(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_main_cleans_temp_dir_when_async_playwright_raises(tmp_path, monkeypatch, web_checker_module):
+async def test_main_cleans_temp_dir_when_async_playwright_raises(tmp_path, monkeypatch):
     """`async_playwright` 内で例外が発生しても実行ごとの一時フォルダのみ削除され、設定値パスは削除されない。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["web-cheackerV3.py", "jav"])
@@ -221,19 +198,19 @@ async def test_main_cleans_temp_dir_when_async_playwright_raises(tmp_path, monke
     mock_cm = MagicMock()
     mock_cm.__aenter__ = AsyncMock(return_value=mock_playwright)
     mock_cm.__aexit__ = AsyncMock(return_value=False)
-    monkeypatch.setattr(web_checker_module, "async_playwright", lambda: mock_cm)
+    monkeypatch.setattr(scanner_runner, "async_playwright", lambda: mock_cm)
 
     cleanup_calls: list[str] = []
-    original_cleanup = web_checker_module._cleanup_temp_dir
+    original_cleanup = scanner_runner._cleanup_temp_dir
 
     def spy_cleanup(path: str) -> None:
         cleanup_calls.append(path)
         original_cleanup(path)
 
-    monkeypatch.setattr(web_checker_module, "_cleanup_temp_dir", spy_cleanup)
+    monkeypatch.setattr(scanner_runner, "_cleanup_temp_dir", spy_cleanup)
 
     with pytest.raises(RuntimeError, match="launch failed"):
-        await web_checker_module.main()
+        await main()
 
     assert len(cleanup_calls) == 1
     assert cleanup_calls[0] != str(configured_dir)
@@ -241,7 +218,7 @@ async def test_main_cleans_temp_dir_when_async_playwright_raises(tmp_path, monke
     assert configured_dir.is_dir()
 
 
-def _make_sample_manager(module, tmp_path: Path):
+def _make_sample_manager(tmp_path: Path) -> DataManager:
     """DataManager テスト用に、スキャン済みの URL を1件持つ SQLite ストアを用意する。"""
     store = SQLiteStateStore(tmp_path / "state.db")
     created = store.add_url("jav", "https://example.com/page")
@@ -258,12 +235,12 @@ def _make_sample_manager(module, tmp_path: Path):
             }
         ],
     )
-    return module.DataManager(store, "jav")
+    return DataManager(store, "jav")
 
 
-def test_data_manager_save_data_writes_changed_row_to_the_database(tmp_path, web_checker_module):
+def test_data_manager_save_data_writes_changed_row_to_the_database(tmp_path):
     """DataManager.save_data が、変わった行だけを SQLite へ書くことを確認する。"""
-    dm = _make_sample_manager(web_checker_module, tmp_path)
+    dm = _make_sample_manager(tmp_path)
     dm.df.at[0, "result_vl"] = "updated_hash"
 
     dm.save_data()
@@ -275,9 +252,9 @@ def test_data_manager_save_data_writes_changed_row_to_the_database(tmp_path, web
     assert saved[0]["css_selector_list"] == ["main.content"]
 
 
-def test_data_manager_save_data_preserves_database_on_write_failure(tmp_path, monkeypatch, web_checker_module):
+def test_data_manager_save_data_preserves_database_on_write_failure(tmp_path, monkeypatch):
     """書き込みに失敗しても DB の内容が変わらず、次の保存で再度書けることを確認する。"""
-    dm = _make_sample_manager(web_checker_module, tmp_path)
+    dm = _make_sample_manager(tmp_path)
     dm.df.at[0, "result_vl"] = "unsaved_hash"
     original = dm.store.update_scan_results
 
@@ -295,29 +272,23 @@ def test_data_manager_save_data_preserves_database_on_write_failure(tmp_path, mo
 
 
 @pytest.mark.asyncio
-async def test_process_url_async_records_error_list_and_clears_data_on_failure(
-    tmp_path, monkeypatch, web_checker_module
-):
+async def test_process_url_async_records_error_list_and_clears_data_on_failure(tmp_path, monkeypatch):
     """Full スキャン失敗時と例外発生時に error_list へ記録され、後続処理が落ちないことを確認する。"""
-    dm = _make_sample_manager(web_checker_module, tmp_path)
+    dm = _make_sample_manager(tmp_path)
     error_list: list = []
     semaphore = asyncio.Semaphore(1)
     mock_browser = AsyncMock()
 
-    monkeypatch.setattr(web_checker_module, "extract_main_content", AsyncMock(return_value=None))
-    await web_checker_module.process_url_async(
-        "https://example.com/page", 0, dm, error_list, {}, semaphore, mock_browser
-    )
+    monkeypatch.setattr(scanner_worker, "extract_main_content", AsyncMock(return_value=None))
+    await process_url_async("https://example.com/page", 0, dm, error_list, {}, semaphore, mock_browser)
 
     assert error_list == [["https://example.com/page", "Full scan returned None"]]
     assert dm.df.at[0, "css_selector_list"] == []
     assert dm.df.at[0, "full_scan_datetime"] == ""
 
     error_list.clear()
-    monkeypatch.setattr(web_checker_module, "extract_main_content", AsyncMock(side_effect=RuntimeError("boom")))
-    await web_checker_module.process_url_async(
-        "https://example.com/page", 0, dm, error_list, {}, semaphore, mock_browser
-    )
+    monkeypatch.setattr(scanner_worker, "extract_main_content", AsyncMock(side_effect=RuntimeError("boom")))
+    await process_url_async("https://example.com/page", 0, dm, error_list, {}, semaphore, mock_browser)
 
     assert len(error_list) == 1
     assert error_list[0][0] == "https://example.com/page"

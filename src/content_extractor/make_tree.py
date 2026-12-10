@@ -1,10 +1,8 @@
-import asyncio
 import logging
-import sys
 from typing import Any, Dict, Optional
 
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, async_playwright
+from playwright.async_api import Page
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from .dom_treeSt import BoundingBox, DOMTreeSt
@@ -191,37 +189,3 @@ def make_css_selector(properties: Dict[str, Any]) -> str:
             selector += f".{class_selector}"
 
     return selector
-
-
-async def test_makeTree():
-    """Standalone test function for make_tree."""
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
-        page = await browser.new_page()
-        test_url = "https://example.com"
-        await page.goto(test_url, wait_until="domcontentloaded")
-
-        logger.info(f"--- Running test_makeTree on {test_url} ---")
-        # Correctly pass the page object to make_tree
-        dom_tree = await make_tree(page, selector="body", debug=False)
-
-        if dom_tree:
-            logger.info("Successfully created DOM tree. Root node info:")
-            logger.info(f"Tag: {dom_tree.tag}, Children: {len(dom_tree.children)}")
-        else:
-            logger.error("Failed to create DOM tree.")
-
-        await browser.close()
-        logger.info("--- test_makeTree finished ---")
-
-
-if __name__ == "__main__":
-    # Basic logger setup for standalone execution
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-
-    # On Windows, ProactorEventLoop is required for Playwright's async operations
-    # in some environments.
-    if sys.platform == "win32":
-        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
-
-    asyncio.run(test_makeTree())
