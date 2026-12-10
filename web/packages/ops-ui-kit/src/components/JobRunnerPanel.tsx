@@ -20,6 +20,8 @@ export interface JobRunnerPanelProps {
   loading?: boolean;
   onTrigger: () => Promise<OpsJob>;
   onRefresh: () => Promise<void>;
+  /** 渡すと、実行中のジョブに取り消しのボタンを出す。成功したら一覧を読み直す。 */
+  onCancel?: (jobId: string) => Promise<void>;
   pollIntervalMs?: number;
 }
 
@@ -32,6 +34,9 @@ function statusBadgeClass(status: string): string {
     case "running":
     case "queued":
       return "ops-badge ops-badge-warn";
+    case "cancelled":
+      // 利用者の操作による終了。障害（failed）と区別するため、警告色にも危険色にもしない
+      return "ops-badge ops-badge-info";
     default:
       return "ops-badge ops-badge-info";
   }
@@ -44,9 +49,11 @@ export function JobRunnerPanel({
   loading = false,
   onTrigger,
   onRefresh,
+  onCancel,
   pollIntervalMs = 2000,
 }: JobRunnerPanelProps) {
   const [submitting, setSubmitting] = useState(false);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   const hasActiveJob = jobs.some((job) => job.status === "running" || job.status === "queued");
@@ -77,6 +84,29 @@ export function JobRunnerPanel({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleCancel = async (jobId: string) => {
+    if (!onCancel) return;
+    setCancellingId(jobId);
+    setMessage(null);
+    try {
+      await onCancel(jobId);
+      setMessage({
+        kind: "ok",
+        text: "取り消しました。スキャンのプロセスは、最大30秒後に気づいて終了します（結果は保存されません）",
+      });
+    } catch (err) {
+      if (err instanceof ApiError && (err.code === "job_not_cancellable" || err.code === "job_not_found")) {
+        // 操作の間に、ジョブが終わった（または消えた）。最新の状態を見せるために、読み直す
+        setMessage({ kind: "error", text: "このジョブはすでに終了しているため、取り消せませんでした" });
+      } else {
+        setMessage({ kind: "error", text: err instanceof Error ? err.message : "取り消しに失敗しました" });
+      }
+    } finally {
+      setCancellingId(null);
+    }
+    await onRefresh();
   };
 
   return (
@@ -131,7 +161,9 @@ export function JobRunnerPanel({
                 <dd>{formatDateTime(job.finished_at, { withSeconds: true })}</dd>
               </dl>
               <div className="ops-job-card-result">
-                {job.error_message ? (
+                {job.status === "cancelled" ? (
+                  <span style={{ color: "var(--ops-muted)" }}>取り消されました</span>
+                ) : job.error_message ? (
                   <span style={{ color: "var(--ops-danger)" }}>{job.error_message}</span>
                 ) : (
                   <span style={{ color: "var(--ops-muted)" }}>
@@ -140,6 +172,18 @@ export function JobRunnerPanel({
                   </span>
                 )}
               </div>
+              {onCancel && (job.status === "running" || job.status === "queued") && (
+                <div>
+                  <button
+                    type="button"
+                    className="ops-btn ops-btn-danger"
+                    onClick={() => void handleCancel(job.id)}
+                    disabled={cancellingId !== null}
+                  >
+                    {cancellingId === job.id ? "取り消し中..." : "取り消し"}
+                  </button>
+                </div>
+              )}
             </article>
           ))}
         </div>

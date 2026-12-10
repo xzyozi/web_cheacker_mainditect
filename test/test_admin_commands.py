@@ -551,14 +551,14 @@ def test_delete_data_warns_about_leftover_unimported_files(env: _Env, capsys):
 # ----------------------------------------------------------------------
 
 
-def test_job_cancel_marks_running_job_failed(env: _Env, capsys):
+def test_job_cancel_marks_running_job_cancelled(env: _Env, capsys):
     store = env.store
     job = store.try_create_running_job(PROFILE, "cli")
     code, out, _err = env.run(capsys, "job", "cancel", job["id"])
     assert code == 0
     assert "取り消しました" in out
     current = _job_of(store, job["id"])
-    assert current["status"] == "failed"
+    assert current["status"] == "cancelled"
     assert "cancelled" in current["error_message"]
     assert store.touch_job(job["id"]) is False
 
