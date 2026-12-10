@@ -390,8 +390,8 @@ async def test_cancelled_job_stops_the_scan_without_saving_or_mailing(env, monke
     assert env.mails == []
     assert env.forced_exits == []
     job = env.only_job()
-    assert job["status"] == "failed"
-    assert job["error_message"] == "cancelled by operator"  # CLI の終了処理は上書きしない
+    assert job["status"] == "cancelled"  # CLI の終了処理（failed）で上書きしない
+    assert job["error_message"] == "cancelled by operator"
 
 
 @pytest.mark.asyncio

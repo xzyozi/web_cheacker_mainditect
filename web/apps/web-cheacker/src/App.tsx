@@ -409,6 +409,9 @@ function AuthenticatedConsole({
           loading={loadingJobs}
           onTrigger={() => api.startScan(selectedProfile)}
           onRefresh={handleRefreshScans}
+          onCancel={async (jobId) => {
+            await api.cancelScan(jobId);
+          }}
         />
       )}
 

@@ -1354,13 +1354,16 @@ class SQLiteStateStore:
         return self.get_job(job_id)
 
     def cancel_job(self, job_id: str, reason: str = "Scan job cancelled by operator.") -> bool:
-        """未終了のジョブだけを、条件付きの UPDATE で failed にする。更新できたら True。
+        """未終了のジョブだけを、条件付きの UPDATE で cancelled にする。更新できたら True。
+
+        取り消しは失敗（``failed``）とは別の終了状態にする。画面が、利用者の操作による終了と、障害による終了を
+        区別して見せるため。``finish_job_if_running`` は ``cancelled`` を受け付けない（取り消しはこの関数だけが行う）。
 
         持ち主のスキャンの CLI は、次の ``touch_job`` が False を返して気づき、結果を保存せずに終わる。
         """
         with closing(self._connect()) as conn:
             cursor = conn.execute(
-                "UPDATE scan_jobs SET status = 'failed', finished_at = ?, error_message = ? "
+                "UPDATE scan_jobs SET status = 'cancelled', finished_at = ?, error_message = ? "
                 "WHERE id = ? AND status IN ('queued', 'running')",
                 (_iso_z(self._now()), reason, job_id),
             )

@@ -130,6 +130,17 @@ export class WebCheackerApi {
     return res.job;
   }
 
+  /**
+   * 実行中のスキャンを取り消す。ジョブはすぐ `cancelled` になるが、持ち主のスキャンのプロセスは、次の生存通知
+   * （最大30秒後）で気づいて終わる。すでに終わっていれば 409 `job_not_cancellable`、無ければ 404 `job_not_found`。
+   */
+  async cancelScan(jobId: string): Promise<OpsJob> {
+    const res = await this.client.requestJson<{ job: OpsJob }>(`/api/scans/${encodeURIComponent(jobId)}/cancel`, {
+      method: "POST",
+    });
+    return res.job;
+  }
+
   async listLogs(): Promise<LogFileMeta[]> {
     const res = await this.client.requestJson<{ logs: LogFileMeta[] }>("/api/logs");
     return res.logs;
