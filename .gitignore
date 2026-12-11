@@ -20,6 +20,7 @@ users/sample/*
 src/text_struct/__pycache__/text_struct.cpython-310.pyc
 test/*.txt
 .coverage
+htmlcov/
 .venv
 venv
 web/node_modules/

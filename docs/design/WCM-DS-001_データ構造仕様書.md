@@ -5,7 +5,7 @@ document_number: "WCM-DS-001"
 document_role: "normative"
 ssot_scope: "persistent_data"
 status: "draft"
-version: "0.15"
+version: "0.16"
 created_at: "2026-11-24"
 updated_at: "2026-12-07"
 author: "xzyozi"
@@ -344,12 +344,12 @@ Web 管理画面・HTTP API における URL 監視状態、スキャンジョ�
 | :--------------- | :-------- | :---: | :----- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `id`             | `TEXT`    | 不可  | -      | `PRIMARY KEY`。UUID v4 文字列                                                                                                                                     |
 | `profile`        | `TEXT`    | 不可  | -      | 対象ユーザープロファイル名                                                                                                                                        |
-| `status`         | `TEXT`    | 不可  | -      | `'queued'` / `'running'` / `'succeeded'` / `'failed'`（`queued`/`running` が未終了。排他・時間切れ・取り消しの対象）                                               |
+| `status`         | `TEXT`    | 不可  | -      | `'queued'` / `'running'` / `'succeeded'` / `'failed'` / `'cancelled'`（`queued`/`running` が未終了。排他・時間切れ・取り消しの対象。`cancelled` は運用者・利用者の取り消しによる終了で、失敗とは区別する。`CHECK` 制約はなく、スキーマの版は変えない）                                               |
 | `trigger_source` | `TEXT`    | 不可  | -      | 登録した側の識別子。`'web'`（正本サーバーが登録し、CLI が引き継ぐ）または `'cli'`（CLI が直接登録する）                                                           |
 | `started_at`     | `TEXT`    | 不可  | -      | ジョブ開始時刻（ISO 8601 UTC）                                                                                                                                    |
 | `heartbeat_at`   | `TEXT`    |  可   | `NULL` | 持ち主の CLI が生きていることを示す最後の時刻（ISO 8601 UTC、版 4 から）。登録時と引き継ぎ時、その後は30秒ごとに更新する。版 3 以前の行は `NULL` で、`started_at` を代わりに使う |
 | `finished_at`    | `TEXT`    | 不可  | `''`   | ジョブ終了時刻（ISO 8601 UTC、実行中は空文字）                                                                                                                    |
-| `exit_code`      | `INTEGER` |  可   | `NULL` | ジョブを終えた側が書く、スキャンの CLI（`web-cheackerV3.py`）の終了コード。時間切れ・取り消しで `failed` にしたときは `NULL`                                      |
+| `exit_code`      | `INTEGER` |  可   | `NULL` | ジョブを終えた側が書く、スキャンの CLI（`web-cheackerV3.py`）の終了コード。時間切れで `failed` にしたとき、または取り消して `cancelled` にしたときは `NULL`                                      |
 | `error_message`  | `TEXT`    | 不可  | `''`   | 失敗・中断・時間切れ・取り消しの理由                                                                                                                              |
 | `summary_json`   | `TEXT`    | 不可  | `'{}'` | 完了サマリ JSON 文字列（例: `{"url_count": <件数>}`。件数は CLI が URL の一覧から数える）                                                                         |
 
@@ -568,4 +568,5 @@ ADR-005 2.5 が「スキーマ 1」として並べる内容（設定の節の表
 | Rev.0.12 | 2026-12-04 | xzyozi | #117 D-5（ADR-004 2.6）の実装に伴い、スキャンのジョブの持ち主を CLI にした。4.2 に、ジョブの登録と引き継ぎ、生きていることを示す時刻（30 秒）と時間切れ（180 秒）、条件付きの更新、結果の保存でのジョブの確認を、11.2 に `scan_jobs` の `heartbeat_at` 列・`trigger_source`（`web` / `cli`）・部分一意インデックスを、11.4 に版 4（互換の印は 3 のまま）と3つの条件の確認、同じプロファイルの未終了のジョブが重なる DB の移行の扱いを追加。1.3 から D-5 を削除し、「Web API と CLI の直接実行は同時に重ねない運用」の記述を改めた |
 | Rev.0.13 | 2026-12-07 | xzyozi | #117 D-7（ADR-004 2.4）の実装に伴い、前の版へ戻すための書き出しの形式（`cheacker_url.json`、効いている値をすべての節に書いた `config.yaml`）と、取り込み直しの扱い（バックアップ、版番号、`.imported` の上書き）を 11.5 に追加した。10章と 11.4 の「D-7 まで書き出す手段が無い」を、管理用 CLI の `export` / `import` への参照に改め、1.3 から D-7 を削除 |
 | Rev.0.14 | 2026-12-07 | xzyozi | #117 D-3 の画面側の実装に伴い、6章の「画面の `configSchema.ts` の範囲・選択肢」の記述から、`screenshot.enabled` の初期値が画面と異なる旨を削除した（画面の初期値を偽に合わせ、一元定義との一致を画面のテストで比べる） |
-| Rev.0.15 | 2026-12-07 | xzyozi | #117 D-3 の PUT 削除に伴い、非推奨だった `PUT /api/profiles/{profile}/config` と `SQLiteStateStore.replace_changed_sections` を削除した。4.1 の原子置換の表、6章の廃止した項目と保存の記述、11.3 の取り込みの契機から PUT を除いた |
+| Rev.0.15 | 2026-12-07 | xzyozi | `scan_jobs.status` に、取り消しによる終了を表す `cancelled` を足した（失敗の `failed` と区別する）。この列に `CHECK` 制約はないため、スキーマの版は変えない。frontmatter の version を改版履歴に合わせて 0.15 にした |
+| Rev.0.16 | 2026-12-07 | xzyozi | #117 D-3 の PUT 削除に伴い、非推奨だった `PUT /api/profiles/{profile}/config` と `SQLiteStateStore.replace_changed_sections` を削除した。4.1 の原子置換の表、6章の廃止した項目と保存の記述、11.3 の取り込みの契機から PUT を除いた |

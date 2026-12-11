@@ -286,7 +286,7 @@ def test_finish_job_does_not_overwrite_a_finished_job(store):
     result = store.finish_job(job["id"], "succeeded", exit_code=0, summary={"url_count": 3})
 
     assert result is not None
-    assert result["status"] == "failed"
+    assert result["status"] == "cancelled"
     assert result["error_message"] == "cancelled by test"
     assert result["exit_code"] is None
     assert result["summary"] == {}
@@ -319,6 +319,10 @@ def test_finish_job_returns_none_for_a_missing_job_and_rejects_bad_status(store)
     job = store.try_create_running_job("jav")
     with pytest.raises(ValueError):
         store.finish_job(job["id"], "running")
+    # cancelled は cancel_job だけが付ける。終了の API からは付けられない
+    with pytest.raises(ValueError):
+        store.finish_job(job["id"], "cancelled")
+    assert store.get_job(job["id"])["status"] == "running"
 
 
 def test_cancel_job_succeeds_once_then_reports_already_finished(store):
@@ -326,7 +330,7 @@ def test_cancel_job_succeeds_once_then_reports_already_finished(store):
 
     assert store.cancel_job(job["id"], "cancelled by operator") is True
     cancelled = store.get_job(job["id"])
-    assert cancelled["status"] == "failed"
+    assert cancelled["status"] == "cancelled"  # 失敗（failed）とは区別する
     assert cancelled["error_message"] == "cancelled by operator"
     assert cancelled["finished_at"] != ""
 
@@ -334,6 +338,25 @@ def test_cancel_job_succeeds_once_then_reports_already_finished(store):
     assert store.get_job(job["id"])["error_message"] == "cancelled by operator"
     # 取り消したあとは、同じプロファイルで新しいジョブを作れる
     assert store.try_create_running_job("jav")["status"] == "running"
+
+
+def test_cancelled_job_is_finished_and_is_never_overwritten_by_stale_handling(store, clock):
+    job = store.try_create_running_job("jav")
+    assert store.cancel_job(job["id"]) is True
+
+    # 取り消したジョブは、終了済みの履歴として一覧に残り、状態は cancelled のまま
+    assert [j["status"] for j in store.list_jobs(profile="jav")] == ["cancelled"]
+    assert store.is_job_running(job["id"]) is False
+
+    # 時間切れの処理は、未終了のジョブだけを failed にする。cancelled は上書きしない
+    clock.advance(sqlite_store.JOB_TTL_SECONDS + 1)
+    assert store.fail_stale_jobs() == 0
+    assert store.get_job(job["id"])["status"] == "cancelled"
+
+    # 取り消しは、その後の取り消しや終了でも変わらない
+    assert store.cancel_job(job["id"]) is False
+    assert store.finish_job_if_running(job["id"], "failed", error_message="late") is False
+    assert store.get_job(job["id"])["status"] == "cancelled"
 
 
 def test_cancel_job_for_a_succeeded_or_missing_job_returns_false(store):

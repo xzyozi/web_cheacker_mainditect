@@ -1,21 +1,10 @@
 from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-import getpass
 import os
 import smtplib
 
 import yaml
-
-# Gmail認証に必要
-# from googleapiclient.discovery import build
-# from httplib2                  import Http
-# from oauth2client              import file, client, tools
-
-
-def get_password():
-    # パスワードの取得（安全な方法を選択することが重要）
-    return getpass.getpass("Enter your email password: ")
 
 
 def send_email(

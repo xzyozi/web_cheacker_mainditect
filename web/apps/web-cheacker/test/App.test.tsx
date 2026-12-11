@@ -297,6 +297,55 @@ describe("WebCheackerConsole", () => {
     });
   });
 
+  it("実行中のスキャンを取り消すと、POST /api/scans/{id}/cancel を呼び、一覧が「取り消されました」になる", async () => {
+    let jobStatus = "running";
+    const cancelCalls: string[] = [];
+    const jobOf = () => ({
+      id: "job-a/b",
+      profile: "jav",
+      status: jobStatus,
+      trigger_source: "web",
+      started_at: "2026-12-07T00:00:00Z",
+      heartbeat_at: "2026-12-07T00:00:10Z",
+      finished_at: jobStatus === "running" ? "" : "2026-12-07T00:01:00Z",
+      exit_code: null,
+      error_message: jobStatus === "cancelled" ? "Scan job cancelled via the API." : "",
+      summary: {},
+    });
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/api/health")) return jsonRes({ status: "ok", auth_configured: true });
+      if (url.endsWith("/api/auth/me")) return jsonRes({ subject: "operator" });
+      if (url.endsWith("/api/profiles")) return jsonRes({ profiles: ["jav"] });
+      if (url.endsWith("/api/profiles/jav/urls")) return jsonRes({ profile: "jav", urls: [] });
+      if (url.endsWith("/api/profiles/jav/config")) {
+        return jsonRes({ profile: "jav", source: "default", config: {}, sections: {} });
+      }
+      if (url.endsWith("/api/profiles/jav/scans") && method === "GET") {
+        return jsonRes({ profile: "jav", jobs: [jobOf()] });
+      }
+      if (url.includes("/api/scans/") && url.endsWith("/cancel") && method === "POST") {
+        cancelCalls.push(url);
+        jobStatus = "cancelled";
+        return jsonRes({ job: jobOf() });
+      }
+      return jsonRes({ error: "not_found" }, 404);
+    });
+
+    render(<WebCheackerConsole client={createAuthenticatedClient(fetchMock)} />);
+    fireEvent.click((await screen.findAllByRole("button", { name: "スキャン実行・履歴" }))[0]!);
+
+    fireEvent.click(await screen.findByRole("button", { name: "取り消し" }));
+
+    // ジョブ ID に使えない文字（/）も、パスを壊さないようにエンコードして送る
+    await waitFor(() => {
+      expect(cancelCalls).toEqual(["/api/scans/job-a%2Fb/cancel"]);
+    });
+    expect(await screen.findByText("取り消されました")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "取り消し" })).not.toBeInTheDocument();
+  });
+
   it("urlHostLabel はホスト名を返し、解析できないURLは元の文字列を返す", () => {
     expect(urlHostLabel("https://example.com/news?page=2")).toBe("example.com");
     expect(urlHostLabel("not a url")).toBe("not a url");

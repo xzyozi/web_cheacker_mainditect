@@ -107,10 +107,6 @@ class PageMonitor:
         new_watch_url = self.determine_watch_page()
         return new_watch_url if new_watch_url and new_watch_url != self.base_url else None
 
-    def get_watch_url(self):
-        """URLが変更されていれば新しいURLを返す"""
-        return self.typechk() if self.should_check_update() else None
-
 
 class WebTypeCHK:
     def __init__(self, base_url: str, node: "DOMTreeSt"):

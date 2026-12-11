@@ -295,13 +295,13 @@ async def test_cancel_api_fails_the_running_job_and_the_owner_is_not_overwritten
         assert res.status == 200
         body = await res.json()
         assert body["job"]["id"] == job["id"]
-        assert body["job"]["status"] == "failed"
+        assert body["job"]["status"] == "cancelled"
         assert "cancelled" in body["job"]["error_message"]
 
         # 持ち主の終了は待たずに応答している。終わったあとも、サーバーは取り消しの記録を上書きしない
         release.set()
         await asyncio.sleep(0.2)
-        final = await _wait_for_status(client, job["id"], {"failed"})
+        final = await _wait_for_status(client, job["id"], {"cancelled"})
 
     assert touched_after_cancel == [False]
     assert "cancelled" in final["error_message"]
@@ -360,7 +360,7 @@ async def test_cancel_api_follows_the_base_path(tmp_path):
         ok = await client.post(f"/wcm/api/scans/{running['id']}/cancel", headers=HEADERS)
         assert ok.status == 200
 
-    assert store.get_job(running["id"])["status"] == "failed"
+    assert store.get_job(running["id"])["status"] == "cancelled"
 
 
 # ----------------------------------------------------------------------

@@ -1,4 +1,3 @@
-import importlib.util
 import logging
 import os
 from pathlib import Path
@@ -9,30 +8,13 @@ from unittest.mock import patch
 import pytest
 import yaml
 
+from scanner import User, main
+import scanner.profile as scanner_profile
+import scanner.runner as scanner_runner
 from storage import ConfigFileUnreadableError, ConfigSectionChange, SQLiteStateStore
 
 ROOT = Path(__file__).resolve().parent.parent
 SCREENSHOT_DEFAULTS = {"enabled": False, "email_width": 500, "permanent_width": 1920}
-
-
-def _load_web_checker_module():
-    """`web-cheackerV3.py` をログファイル生成の副作用なしに読み込む。"""
-    module_path = ROOT / "src" / "web-cheackerV3.py"
-    test_logger = logging.getLogger("test_web_cheacker_v3")
-    test_logger.setLevel(logging.DEBUG)
-    test_logger.propagate = True
-
-    spec = importlib.util.spec_from_file_location("web_cheacker_v3_under_test", module_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    with patch("utils.setup_logger.setup_logger", return_value=test_logger):
-        spec.loader.exec_module(module)
-    return module
-
-
-@pytest.fixture(scope="module")
-def web_checker_module():
-    return _load_web_checker_module()
 
 
 @pytest.fixture(autouse=True)
@@ -60,7 +42,7 @@ def _prepare_user_dir(base_dir: Path, username: str = "jav") -> Path:
     return user_dir
 
 
-def test_load_app_config_prefers_imported_user_config(tmp_path, monkeypatch, caplog, web_checker_module):
+def test_load_app_config_prefers_imported_user_config(tmp_path, monkeypatch, caplog):
     """ユーザー側と共通側の両方がある場合は、取り込んだユーザー側の設定を優先する。ファイルにない節は既定値になる。"""
     monkeypatch.chdir(tmp_path)
     user_dir = _prepare_user_dir(tmp_path, "jav")
@@ -76,8 +58,8 @@ def test_load_app_config_prefers_imported_user_config(tmp_path, monkeypatch, cap
     )
     assert _import_profile_config(tmp_path).status == "imported"
 
-    with caplog.at_level(logging.INFO, logger="test_web_cheacker_v3"):
-        user = web_checker_module.User("jav")
+    with caplog.at_level(logging.INFO, logger="web-cheacker"):
+        user = User("jav")
 
     # 共通の screenshot.enabled: true は使わない（前の版と同じく、プロファイルのファイルにない節は既定値）
     assert user.config == {
@@ -93,7 +75,7 @@ def test_load_app_config_prefers_imported_user_config(tmp_path, monkeypatch, cap
     )
 
 
-def test_load_app_config_falls_back_to_common_config(tmp_path, monkeypatch, caplog, web_checker_module):
+def test_load_app_config_falls_back_to_common_config(tmp_path, monkeypatch, caplog):
     """ユーザー側に無く共通側だけにある場合は users/config.yaml の節を使う。"""
     monkeypatch.chdir(tmp_path)
     _prepare_user_dir(tmp_path, "jav")
@@ -103,8 +85,8 @@ def test_load_app_config_falls_back_to_common_config(tmp_path, monkeypatch, capl
     )
     assert _import_profile_config(tmp_path).status == "no_file"
 
-    with caplog.at_level(logging.INFO, logger="test_web_cheacker_v3"):
-        user = web_checker_module.User("jav")
+    with caplog.at_level(logging.INFO, logger="web-cheacker"):
+        user = User("jav")
 
     assert user.config == {"notification": {"type": "email"}, "screenshot": {"enabled": True}}
     assert any(
@@ -113,7 +95,7 @@ def test_load_app_config_falls_back_to_common_config(tmp_path, monkeypatch, capl
     )
 
 
-def test_load_app_config_resolves_each_section_separately(tmp_path, monkeypatch, web_checker_module):
+def test_load_app_config_resolves_each_section_separately(tmp_path, monkeypatch):
     """節ごとに、プロファイルの行があればそれ、なければ（値が NULL でも）共通の設定の節を使う。"""
     monkeypatch.chdir(tmp_path)
     _prepare_user_dir(tmp_path, "jav")
@@ -132,20 +114,18 @@ def test_load_app_config_resolves_each_section_separately(tmp_path, monkeypatch,
     )
     assert saved.sections["notification"].revision is not None
 
-    user = web_checker_module.User("jav", store)
+    user = User("jav", store)
 
     assert user.config == {"scan": {"worker_threads": 6}, "notification": {"type": "none"}}
 
 
-def test_load_app_config_warns_and_uses_empty_dict_when_neither_exists(
-    tmp_path, monkeypatch, caplog, web_checker_module
-):
+def test_load_app_config_warns_and_uses_empty_dict_when_neither_exists(tmp_path, monkeypatch, caplog):
     """ユーザー側にも共通側にも無い場合は警告を出して空辞書を返す。"""
     monkeypatch.chdir(tmp_path)
     _prepare_user_dir(tmp_path, "jav")
 
-    with caplog.at_level(logging.WARNING, logger="test_web_cheacker_v3"):
-        user = web_checker_module.User("jav")
+    with caplog.at_level(logging.WARNING, logger="web-cheacker"):
+        user = User("jav")
 
     assert user.config == {}
     assert any(
@@ -154,7 +134,7 @@ def test_load_app_config_warns_and_uses_empty_dict_when_neither_exists(
     )
 
 
-def test_load_app_config_imports_empty_yaml_as_defaults(tmp_path, monkeypatch, web_checker_module):
+def test_load_app_config_imports_empty_yaml_as_defaults(tmp_path, monkeypatch):
     """空の config.yaml（yaml.safe_load が None を返す）は、すべての節を既定値で取り込む（共通の設定は使わない）。"""
     monkeypatch.chdir(tmp_path)
     user_dir = _prepare_user_dir(tmp_path, "jav")
@@ -162,7 +142,7 @@ def test_load_app_config_imports_empty_yaml_as_defaults(tmp_path, monkeypatch, w
     (user_dir / "config.yaml").write_text("", encoding="utf-8")
     _import_profile_config(tmp_path)
 
-    user = web_checker_module.User("jav")
+    user = User("jav")
 
     assert user.config == {
         "scan": {"worker_threads": 2, "timeout_per_url": 60},
@@ -172,7 +152,7 @@ def test_load_app_config_imports_empty_yaml_as_defaults(tmp_path, monkeypatch, w
     assert user.email_enabled is False
 
 
-def test_invalid_yaml_is_refused_with_exit_code_81(tmp_path, monkeypatch, web_checker_module):
+def test_invalid_yaml_is_refused_with_exit_code_81(tmp_path, monkeypatch):
     """不正な YAML 構文の config.yaml は取り込まず（名前も変えず）、終了コード 81 の例外で止める。"""
     monkeypatch.chdir(tmp_path)
     user_dir = _prepare_user_dir(tmp_path, "jav")
@@ -186,7 +166,7 @@ def test_invalid_yaml_is_refused_with_exit_code_81(tmp_path, monkeypatch, web_ch
 
 
 @pytest.mark.asyncio
-async def test_main_stops_before_scanning_when_config_is_unreadable(tmp_path, monkeypatch, web_checker_module):
+async def test_main_stops_before_scanning_when_config_is_unreadable(tmp_path, monkeypatch):
     """スキャンの入口で取り込めない config.yaml があれば、User を作る前（mail.yaml を読む前）に止まる。"""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["web-cheackerV3.py", "jav"])
@@ -194,10 +174,10 @@ async def test_main_stops_before_scanning_when_config_is_unreadable(tmp_path, mo
     user_dir.mkdir(parents=True)
     (user_dir / "config.yaml").write_text("notification: [a]\n", encoding="utf-8")
     launched: list[bool] = []
-    monkeypatch.setattr(web_checker_module, "async_playwright", lambda: launched.append(True))
+    monkeypatch.setattr(scanner_runner, "async_playwright", lambda: launched.append(True))
 
     with pytest.raises(ConfigFileUnreadableError) as excinfo:
-        await web_checker_module.main()
+        await main()
 
     assert excinfo.value.exit_code == 81
     assert launched == []
@@ -232,7 +212,7 @@ def test_cli_process_exits_with_81_for_unreadable_config(tmp_path):
     assert (user_dir / "config.yaml").is_file()
 
 
-def test_send_resultmail_uses_fresh_empty_image_list_by_default(tmp_path, monkeypatch, web_checker_module):
+def test_send_resultmail_uses_fresh_empty_image_list_by_default(tmp_path, monkeypatch):
     """send_resultmail で image_list 省略時に新しい空リストが使われる（B006 対策）。"""
     monkeypatch.chdir(tmp_path)
     user_dir = _prepare_user_dir(tmp_path, "jav")
@@ -241,9 +221,9 @@ def test_send_resultmail_uses_fresh_empty_image_list_by_default(tmp_path, monkey
         encoding="utf-8",
     )
     _import_profile_config(tmp_path)
-    user = web_checker_module.User("jav")
+    user = User("jav")
 
-    with patch.object(web_checker_module, "send_email") as mock_send:
+    with patch.object(scanner_profile, "send_email") as mock_send:
         user.send_resultmail("body", "html")
         passed_images = mock_send.call_args.kwargs["image_list"]
         assert passed_images == []
@@ -253,7 +233,7 @@ def test_send_resultmail_uses_fresh_empty_image_list_by_default(tmp_path, monkey
         assert mock_send.call_args.kwargs["image_list"] == []
 
 
-def test_null_notification_section_is_imported_and_disables_email(tmp_path, monkeypatch, web_checker_module):
+def test_null_notification_section_is_imported_and_disables_email(tmp_path, monkeypatch):
     """`notification:`（null）は項目のない節として取り込み、起動時に落ちずメール通知は無効になる。"""
     monkeypatch.chdir(tmp_path)
     user_dir = tmp_path / "users" / "jav"
@@ -261,7 +241,7 @@ def test_null_notification_section_is_imported_and_disables_email(tmp_path, monk
     (user_dir / "config.yaml").write_text("notification:\n", encoding="utf-8")
     assert _import_profile_config(tmp_path).status == "imported"
 
-    user = web_checker_module.User("jav")
+    user = User("jav")
 
     assert user.notification_config == {}
     assert user.email_enabled is False
@@ -279,7 +259,7 @@ def test_notification_section_that_is_not_a_dict_is_refused(tmp_path, monkeypatc
         _import_profile_config(tmp_path)
 
 
-def test_common_config_with_type_none_does_not_require_mail_yaml(tmp_path, monkeypatch, web_checker_module):
+def test_common_config_with_type_none_does_not_require_mail_yaml(tmp_path, monkeypatch):
     """共通 users/config.yaml だけが `type: none` を指定している場合、mail.yaml が無くても起動できる。"""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "users" / "jav").mkdir(parents=True)
@@ -288,7 +268,7 @@ def test_common_config_with_type_none_does_not_require_mail_yaml(tmp_path, monke
         encoding="utf-8",
     )
 
-    user = web_checker_module.User("jav")
+    user = User("jav")
 
     assert user.email_enabled is False
     assert user.yaml_file is None
