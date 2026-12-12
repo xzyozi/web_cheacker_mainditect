@@ -1,5 +1,76 @@
 {
-  "updated_at": null,
-  "git_sha": "",
-  "cases": []
+  "updated_at": "2026-12-12 00:32:58 UTC / 2026-12-12 09:32:58 JST",
+  "git_sha": "187688c91d9b",
+  "cases": [
+    {
+      "label": "core:scorer(2000_nodes)",
+      "layer": "core",
+      "unit": "pages/s",
+      "work_units": 1,
+      "runs": 3,
+      "median_rate": 0.47,
+      "median_elapsed_ms": 2150.39,
+      "py_peak_kb": 1596.91,
+      "threshold_rate": 0.1,
+      "warn_drop_pct": -15.0,
+      "threshold_met": true,
+      "skipped": false
+    },
+    {
+      "label": "core:sqlite_datamanager(500_urls)",
+      "layer": "core",
+      "unit": "urls/s",
+      "work_units": 500,
+      "runs": 3,
+      "median_rate": 1138.08,
+      "median_elapsed_ms": 439.34,
+      "py_peak_kb": 914.85,
+      "threshold_rate": 100.0,
+      "warn_drop_pct": -15.0,
+      "threshold_met": true,
+      "skipped": false
+    },
+    {
+      "label": "core:web_api(160_reqs)",
+      "layer": "core",
+      "unit": "req/s",
+      "work_units": 160,
+      "runs": 3,
+      "median_rate": 572.98,
+      "median_elapsed_ms": 279.24,
+      "py_peak_kb": 1154.71,
+      "threshold_rate": 50.0,
+      "warn_drop_pct": -15.0,
+      "threshold_met": true,
+      "skipped": false
+    },
+    {
+      "label": "e2e:run(full_scan, 8urls)",
+      "layer": "e2e",
+      "unit": "urls/s",
+      "work_units": 8,
+      "runs": 3,
+      "median_rate": 1.27,
+      "median_elapsed_ms": 6281.88,
+      "py_peak_kb": 1739.18,
+      "threshold_rate": 0.2,
+      "warn_drop_pct": -25.0,
+      "threshold_met": true,
+      "skipped": false
+    },
+    {
+      "label": "e2e:run(quick_scan, 8urls)",
+      "layer": "e2e",
+      "unit": "urls/s",
+      "work_units": 8,
+      "runs": 3,
+      "median_rate": 7.38,
+      "median_elapsed_ms": 1084.68,
+      "py_peak_kb": 1225.0,
+      "threshold_rate": 0.2,
+      "warn_drop_pct": -25.0,
+      "threshold_met": true,
+      "skipped": false
+    }
+  ]
 }
