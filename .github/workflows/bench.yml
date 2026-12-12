@@ -1,0 +1,87 @@
+# 2 層性能ベンチマーク定期実行ワークフロー（Issue #139）。
+# 定期・手動実行およびベンチマーク定義変更 PR で実行し、Job Summary と Artifact に計測値を記録する。
+name: Performance Benchmark
+
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: '各ケースの反復回数（最小 3）'
+        required: false
+        default: '3'
+        type: string
+      e2e_urls:
+        description: 'E2E run ベンチのローカル URL 数（既定: 8）'
+        required: false
+        default: '8'
+        type: string
+  pull_request:
+    branches: [ main, develop ]
+    paths:
+      - '.github/workflows/bench.yml'
+      - '.github/scripts/bench_python.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-bench-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    name: Two-Layer Performance Benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ hashFiles('.python-version') != '' && '' || '3.12' }}
+          python-version-file: ${{ hashFiles('.python-version') != '' && '.python-version' || '' }}
+
+      - name: Synchronize dependencies
+        run: uv sync --extra dev
+
+      - name: Install Playwright Chromium
+        run: uv run --no-sync playwright install --with-deps chromium
+
+      - name: Run two-layer benchmark (JSON)
+        run: |
+          mkdir -p "${RUNNER_TEMP}/bench"
+          uv run --no-sync python .github/scripts/bench_python.py \
+            --json-out "${RUNNER_TEMP}/bench/bench.json" \
+            --runs "${{ inputs.runs || '3' }}" \
+            --e2e-urls "${{ inputs.e2e_urls || '8' }}" \
+            --e2e always
+
+      - name: Summarize benchmark results
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "${RUNNER_TEMP}/bench/bench.json" ]; then
+            uv run --no-sync python .github/scripts/generate_test_report.py \
+              --template docs/test/TEMPLATE/test_report.template.md \
+              --output "${RUNNER_TEMP}/bench/WCM-TEST-001_bench_preview.md" \
+              --bench-json "${RUNNER_TEMP}/bench/bench.json" \
+              --baseline-json docs/test/baseline.json \
+              --summary-out "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload benchmark JSON artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-bench-${{ github.sha }}
+          path: ${{ runner.temp }}/bench/
