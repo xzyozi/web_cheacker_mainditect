@@ -24,7 +24,7 @@ from storage.migration import BASELINE_STATEMENTS, Migration
 from web_api import server
 
 NOW = datetime(2026, 12, 3, 1, 2, 3, tzinfo=timezone.utc)
-# 今のコードの最新の版が書く互換の印（版 3 で 3 に上げた）
+# 今のコードの最新の版が書く互換の印（版 5 で 5 に上げた）
 LATEST_MARK = max(m.min_compatible_version for m in migration.MIGRATIONS)
 
 
@@ -347,7 +347,6 @@ def test_version_3_adds_config_tables_and_raises_the_mark_to_3():
     v3 = migration.MIGRATIONS[2]
     assert v3.version == 3
     assert v3.min_compatible_version == 3
-    assert LATEST_MARK == 3
 
 
 def _make_version_3_db(path: Path, monkeypatch, *, active_jobs: list[tuple[str, str, str]] | None = None) -> None:
@@ -387,25 +386,25 @@ def _job_columns(path: Path) -> list[str]:
 
 def test_version_4_adds_heartbeat_and_the_active_job_index_without_raising_the_mark():
     v4 = migration.MIGRATIONS[3]
-    assert v4.version == 4 == SCHEMA_VERSION
-    # 前の版（版 3）のコードでも使える変更なので、互換の印は 3 のまま上げない
+    assert v4.version == 4
+    # 前の版（版 3）のコードでも使える変更なので、版 4 単体では互換の印を 3 のまま上げない
     assert v4.min_compatible_version == 3
-    assert LATEST_MARK == 3
     joined = " ".join(v4.statements)
     assert "ADD COLUMN heartbeat_at TEXT" in joined
     assert "CREATE UNIQUE INDEX" in joined and "WHERE status IN ('queued', 'running')" in joined
 
 
-def test_new_database_has_heartbeat_column_and_active_job_index(tmp_path):
+def test_new_database_has_heartbeat_column_and_active_job_index_and_no_relay_tables(tmp_path):
     db = tmp_path / "state.db"
     SQLiteStateStore(db)
 
     assert "heartbeat_at" in _job_columns(db)
     assert "idx_scan_jobs_active_profile" in _index_names(db)
-    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [("3",)]
+    assert not (set(migration.RELAY_TABLES) & _tables(db))
+    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [(str(LATEST_MARK),)]
 
 
-def test_version_3_database_is_migrated_to_version_4_keeping_data(tmp_path, monkeypatch):
+def test_version_3_database_is_migrated_to_latest_keeping_data(tmp_path, monkeypatch):
     db = tmp_path / "state.db"
     _make_version_3_db(db, monkeypatch)
     assert _read(db, "PRAGMA user_version") == [(3,)]
@@ -414,19 +413,21 @@ def test_version_3_database_is_migrated_to_version_4_keeping_data(tmp_path, monk
         SQLiteStateStore(db)
 
     dry = migrate_database(db, dry_run=True, now=NOW)
-    assert dry.applied == [f"版 4: {migration.MIGRATIONS[3].description}"]
+    assert dry.applied == [f"版 {m.version}: {m.description}" for m in migration.MIGRATIONS[3:]]
     assert dry.running_jobs == [] and not dry.blocked
+    assert dry.relay_row_counts == {t: 0 for t in migration.RELAY_TABLES}
     assert "heartbeat_at" not in _job_columns(db)
 
     report = migrate_database(db, now=NOW)
 
-    assert (report.from_version, report.to_version) == (3, 4)
-    assert report.min_compatible_version == 3
+    assert (report.from_version, report.to_version) == (3, SCHEMA_VERSION)
+    assert report.min_compatible_version == LATEST_MARK
     assert report.backup_path is not None
     assert "heartbeat_at" in _job_columns(db)
     assert "idx_scan_jobs_active_profile" in _index_names(db)
-    assert _read(db, "PRAGMA user_version") == [(4,)]
-    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [("3",)]
+    assert not (set(migration.RELAY_TABLES) & _tables(db))
+    assert _read(db, "PRAGMA user_version") == [(SCHEMA_VERSION,)]
+    assert _read(db, "SELECT value FROM schema_meta WHERE key = 'min_compatible_version'") == [(str(LATEST_MARK),)]
     # 既存のジョブは、heartbeat_at が NULL のまま残る
     assert _read(db, "SELECT id, status, heartbeat_at FROM scan_jobs") == [("done-0", "succeeded", None)]
     store = SQLiteStateStore(db)
@@ -509,8 +510,8 @@ def test_dry_run_with_duplicate_unfinished_jobs_reports_without_raising_or_chang
 
     assert report.blocked and report.running_jobs_kind == "duplicate"
     assert [j["id"] for j in report.running_jobs] == ["jav-0", "jav-1"]
-    assert report.applied == [f"版 4: {migration.MIGRATIONS[3].description}"]
-    assert report.min_compatible_version == 3
+    assert report.applied == [f"版 {m.version}: {m.description}" for m in migration.MIGRATIONS[3:]]
+    assert report.min_compatible_version == LATEST_MARK
     assert db.read_bytes() == before
 
 
@@ -525,7 +526,7 @@ def test_cli_dry_run_and_run_show_duplicate_unfinished_jobs(tmp_path, monkeypatc
 
     assert migrate_cli_main(["--db", str(db), "--dry-run", *base]) == 0
     out = capsys.readouterr().out
-    assert "スキーマの版: 3 -> 4" in out
+    assert f"スキーマの版: 3 -> {SCHEMA_VERSION}" in out
     assert "同じプロファイルで重なっている未終了のスキャンジョブ: 2 件" in out
     assert "idx_scan_jobs_active_profile" in out
     assert "--confirm-fail-running-jobs" in out
@@ -537,32 +538,38 @@ def test_cli_dry_run_and_run_show_duplicate_unfinished_jobs(tmp_path, monkeypatc
     assert migrate_cli_main(["--db", str(db), "--confirm-fail-running-jobs", *base]) == 0
     out = capsys.readouterr().out
     assert "未終了のジョブ 1 件を failed にしました" in out and "移行が完了しました" in out
-    assert _read(db, "PRAGMA user_version") == [(4,)]
+    assert _read(db, "PRAGMA user_version") == [(SCHEMA_VERSION,)]
 
 
-def test_cli_shows_version_4_changes_for_a_version_3_database(tmp_path, monkeypatch, capsys):
+def test_cli_shows_version_4_and_5_changes_for_a_version_3_database(tmp_path, monkeypatch, capsys):
     db = tmp_path / "state.db"
     _make_version_3_db(db, monkeypatch, active_jobs=[("jav-0", "jav", "2026-12-01T00:00:00Z")])
     base = ["--base-dir", str(tmp_path)]
 
     assert migrate_cli_main(["--db", str(db), "--dry-run", *base]) == 0
     out = capsys.readouterr().out
-    assert "スキーマの版: 3 -> 4" in out
+    assert f"スキーマの版: 3 -> {SCHEMA_VERSION}" in out
     assert "版 4:" in out and "heartbeat_at" in out and "idx_scan_jobs_active_profile" in out
-    # 同じプロファイルに未終了のジョブが1件だけなら、確認なしで移行できる
+    assert "版 5:" in out and "relay" in out
+    # 同じプロファイルに未終了のジョブが1件だけ・relay の表も 0 件なら確認なしで移行できる
     assert "未終了のスキャンジョブ" not in out and "--confirm-fail-running-jobs" not in out
+    assert "--confirm-drop-relay-tables" not in out
     assert "heartbeat_at" not in _job_columns(db)
 
     assert migrate_cli_main(["--db", str(db), *base]) == 0
     out = capsys.readouterr().out
     assert "移行が完了しました" in out and "バックアップ" in out
     assert "heartbeat_at" in _job_columns(db)
+    assert not (set(migration.RELAY_TABLES) & _tables(db))
 
 
 def test_version_3_code_still_works_on_a_version_4_database(tmp_path, monkeypatch):
     """前の版（版 3）のコードの登録・一括 failed・終了は、版 4 の DB（列とインデックスの追加後）でも動く。"""
     db = tmp_path / "state.db"
-    SQLiteStateStore(db)  # 版 4 の DB
+    with monkeypatch.context() as m:
+        m.setattr(migration, "MIGRATIONS", migration.MIGRATIONS[:4])
+        m.setattr(migration, "SCHEMA_VERSION", 4)
+        SQLiteStateStore(db)  # 版 4 の DB
     conn = sqlite3.connect(str(db))
     try:
         # 版 3 のコードの try_create_running_job: 列を明記した INSERT と、登録前の未終了のジョブの確認
@@ -623,7 +630,7 @@ def test_version_2_database_is_migrated_to_the_latest_version_keeping_data(tmp_p
     report = migrate_database(db, now=NOW)
 
     assert (report.from_version, report.to_version) == (2, SCHEMA_VERSION)
-    assert report.min_compatible_version == 3
+    assert report.min_compatible_version == LATEST_MARK
     assert report.backup_path is not None
     assert {"profile_config", "revision_sequence", "config_imports"} <= _tables(db)
     assert _read(db, "SELECT id, value FROM revision_sequence") == [(1, 0)]
@@ -848,10 +855,118 @@ def test_server_main_stops_with_migration_exit_code_for_legacy_database(tmp_path
     (tmp_path / "data").mkdir()
     _make_legacy_db(tmp_path / "data" / "web_cheacker.db")
     monkeypatch.setenv("WCM_AUTH_TOKEN", "test-token")
-    monkeypatch.delenv("WCM_RELAY_UPSTREAM_URL", raising=False)
 
     with pytest.raises(SystemExit) as excinfo:
         server.main(["--base-dir", str(tmp_path)])
 
     assert excinfo.value.code == migration.EXIT_MIGRATION_REQUIRED
     assert "storage.migrate_cli" in capsys.readouterr().err
+
+
+def _make_version_4_db(path: Path, monkeypatch, *, populate_relay: bool = False) -> None:
+    """版 4 のコードで作った DB（relay_* テーブルを持つ）を作る。"""
+    with monkeypatch.context() as m:
+        m.setattr(migration, "MIGRATIONS", migration.MIGRATIONS[:4])
+        m.setattr(migration, "SCHEMA_VERSION", 4)
+        store = SQLiteStateStore(path)
+        store.add_url("jav", "https://example.com/v4")
+    if not populate_relay:
+        return
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute(
+            "INSERT INTO relay_rooms (room_key, state_json, updated_at) "
+            "VALUES ('room-1', '{\"controlSeq\":1}', '2026-12-01T00:00:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO relay_events (room_key, seq, payload_json, created_at) "
+            "VALUES ('room-1', 1, '{\"type\":\"PING\"}', '2026-12-01T00:00:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO relay_control_responses (room_key, request_id, control_seq, expires_at) "
+            "VALUES ('room-1', 'req-1', 1, 9000)"
+        )
+        conn.execute(
+            "INSERT INTO relay_event_dedup (room_key, target_id, event_id, event_seq) "
+            "VALUES ('room-1', 'web', 'ev-1', 1)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_version_5_drops_relay_tables_and_raises_the_mark_to_5():
+    v5 = migration.MIGRATIONS[4]
+    assert v5.version == 5 == SCHEMA_VERSION
+    assert v5.min_compatible_version == 5 == LATEST_MARK
+    joined = " ".join(v5.statements)
+    for table in migration.RELAY_TABLES:
+        assert f"DROP TABLE IF EXISTS {table}" in joined
+
+
+def test_version_4_with_empty_relay_tables_migrates_without_confirmation(tmp_path, monkeypatch, capsys):
+    db = tmp_path / "state.db"
+    _make_version_4_db(db, monkeypatch, populate_relay=False)
+    assert set(migration.RELAY_TABLES) <= _tables(db)
+
+    base = ["--base-dir", str(tmp_path)]
+    assert migrate_cli_main(["--db", str(db), "--dry-run", *base]) == 0
+    out = capsys.readouterr().out
+    assert "スキーマの版: 4 -> 5" in out
+    assert "削除予定の relay の表（ADR-005 2.4）:" in out
+    assert "relay_rooms: 0 件" in out
+    assert "--confirm-drop-relay-tables" not in out
+
+    report = migrate_database(db, now=NOW)
+    assert (report.from_version, report.to_version) == (4, 5)
+    assert report.min_compatible_version == 5
+    assert report.dropped_relay_tables == list(migration.RELAY_TABLES)
+    assert not (set(migration.RELAY_TABLES) & _tables(db))
+    store = SQLiteStateStore(db)
+    assert [r["url"] for r in store.list_urls("jav")] == ["https://example.com/v4"]
+
+
+def test_version_4_with_non_empty_relay_tables_blocks_until_confirmed(tmp_path, monkeypatch, capsys):
+    db = tmp_path / "state.db"
+    _make_version_4_db(db, monkeypatch, populate_relay=True)
+    before = db.read_bytes()
+    base = ["--base-dir", str(tmp_path)]
+
+    dry = migrate_database(db, dry_run=True, now=NOW)
+    assert dry.blocked and dry.relay_blocked
+    assert dry.relay_row_counts == {table: 1 for table in migration.RELAY_TABLES}
+    assert db.read_bytes() == before
+
+    assert migrate_cli_main(["--db", str(db), "--dry-run", *base]) == 0
+    dry_out = capsys.readouterr().out
+    assert "relay_rooms: 1 件" in dry_out
+    assert "--confirm-drop-relay-tables" in dry_out
+
+    with pytest.raises(MigrationBlockedError) as excinfo:
+        migrate_database(db, now=NOW)
+    assert excinfo.value.exit_code == migration.EXIT_MIGRATION_BLOCKED
+    assert excinfo.value.relay_row_counts == {table: 1 for table in migration.RELAY_TABLES}
+    assert _read(db, "PRAGMA user_version") == [(4,)]
+    assert list(tmp_path.glob("*.bak-*")) == []
+
+    assert migrate_cli_main(["--db", str(db), *base]) == migration.EXIT_MIGRATION_BLOCKED
+    assert "--confirm-drop-relay-tables" in capsys.readouterr().err
+
+    assert migrate_cli_main(["--db", str(db), "--confirm-drop-relay-tables", *base]) == 0
+    ok_out = capsys.readouterr().out
+    assert "不要になった relay の表を削除しました" in ok_out
+    assert "移行が完了しました" in ok_out
+    assert _read(db, "PRAGMA user_version") == [(5,)]
+    assert not (set(migration.RELAY_TABLES) & _tables(db))
+    assert [r["url"] for r in SQLiteStateStore(db).list_urls("jav")] == ["https://example.com/v4"]
+
+
+def test_version_4_code_refuses_version_5_database(tmp_path, monkeypatch):
+    """互換の印が 5 なので、relay を持つ版 4 のコードに戻すと開かない（ADR-005 2.4）。"""
+    db = tmp_path / "state.db"
+    SQLiteStateStore(db)
+    monkeypatch.setattr(migration, "MIGRATIONS", migration.MIGRATIONS[:4])
+    monkeypatch.setattr(migration, "SCHEMA_VERSION", 4)
+
+    with pytest.raises(SchemaIncompatibleError):
+        SQLiteStateStore(db)

@@ -14,8 +14,6 @@ import {
   OpsApiClient,
   type OpsJob,
   SchemaConfigEditor,
-  SyncStatusPill,
-  useControlSync,
 } from "@ops-ui/kit";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -48,12 +46,6 @@ const URL_SORT_OPTIONS: readonly CardGridSortOption<WatchedUrlRecord>[] = [
   },
 ];
 
-interface SyncSnapshotState {
-  readonly lastProfile: string;
-}
-
-const syncReducer = (state: SyncSnapshotState): SyncSnapshotState => state;
-
 /** カード見出し用にURLからホスト名を取り出す。解析できないURLはそのまま返す */
 export function urlHostLabel(rawUrl: string): string {
   try {
@@ -65,7 +57,6 @@ export function urlHostLabel(rawUrl: string): string {
 
 export interface WebCheackerConsoleProps {
   client: OpsApiClient;
-  relayUrl?: string;
 }
 
 export function resolveApiBaseUrl(explicitBaseUrl?: string): string {
@@ -81,29 +72,14 @@ export function resolveApiBaseUrl(explicitBaseUrl?: string): string {
   return "";
 }
 
-export function resolveRelayUrl(
-  explicitRelayUrl: string | undefined,
-  relayEnabled: boolean,
-  client: OpsApiClient,
-): string | undefined {
-  if (explicitRelayUrl) {
-    return explicitRelayUrl;
-  }
-  return relayEnabled ? client.buildUrl("/relay") : undefined;
-}
-
 interface AuthenticatedConsoleProps {
   client: OpsApiClient;
-  relayUrl?: string;
-  relayEnabled: boolean;
   authEnabled: boolean;
   logout: () => void;
 }
 
 function AuthenticatedConsole({
   client,
-  relayUrl,
-  relayEnabled,
   authEnabled,
   logout,
 }: AuthenticatedConsoleProps) {
@@ -131,18 +107,6 @@ function AuthenticatedConsole({
 
   const [lightbox, setLightbox] = useState<{ src: string; caption: string } | null>(null);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
-
-  const getToken = useCallback(() => client.tokenStore.getToken(), [client]);
-  const effectiveRelayUrl = resolveRelayUrl(relayUrl, relayEnabled, client);
-  const initialSyncState = useMemo(() => ({ lastProfile: selectedProfile || "default" }), [selectedProfile]);
-  const syncHandle = useControlSync({
-    relayUrl: effectiveRelayUrl,
-    roomId: selectedProfile ? `profile-${selectedProfile}` : "default",
-    targetId: "web-console",
-    initialState: initialSyncState,
-    reducer: syncReducer,
-    getToken,
-  });
 
   const loadProfiles = useCallback(async () => {
     const list = await api.listProfiles();
@@ -360,7 +324,6 @@ function AuthenticatedConsole({
               ))
             )}
           </select>
-          <SyncStatusPill state={syncHandle.syncState} error={syncHandle.error} />
         </div>
       }
     >
@@ -484,17 +447,11 @@ function AuthenticatedConsole({
   );
 }
 
-export function WebCheackerConsole({ client, relayUrl }: WebCheackerConsoleProps) {
+export function WebCheackerConsole({ client }: WebCheackerConsoleProps) {
   return (
     <AuthGate client={client} title="Web更新チェッカー" subtitle="プロファイル設定・監視実行コンソール">
-      {({ authEnabled, relayEnabled, logout }) => (
-        <AuthenticatedConsole
-          client={client}
-          relayUrl={relayUrl}
-          relayEnabled={relayEnabled}
-          authEnabled={authEnabled}
-          logout={logout}
-        />
+      {({ authEnabled, logout }) => (
+        <AuthenticatedConsole client={client} authEnabled={authEnabled} logout={logout} />
       )}
     </AuthGate>
   );

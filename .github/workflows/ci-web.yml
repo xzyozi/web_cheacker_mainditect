@@ -5,15 +5,11 @@ on:
     branches: [ main, develop ]
     paths:
       - "web/**"
-      - "libs/control-sync-ui"
-      - ".gitmodules"
       - ".github/workflows/ci-web.yml"
   pull_request:
     branches: [ main, develop ]
     paths:
       - "web/**"
-      - "libs/control-sync-ui"
-      - ".gitmodules"
       - ".github/workflows/ci-web.yml"
   workflow_dispatch:
 
@@ -33,18 +29,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: true
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
-
-      - name: Build control-sync-ui submodule
-        run: |
-          npm --prefix libs/control-sync-ui ci
-          npm --prefix libs/control-sync-ui run build
 
       - name: Install web dependencies
         run: npm --prefix web ci

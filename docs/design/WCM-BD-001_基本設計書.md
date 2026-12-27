@@ -5,9 +5,9 @@ document_number: "WCM-BD-001"
 document_role: "normative"
 ssot_scope: "system_architecture"
 status: "draft"
-version: "0.16"
+version: "0.17"
 created_at: "2026-11-24"
-updated_at: "2026-12-07"
+updated_at: "2026-12-27"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Web更新チェッカーの目的・コンポーネント分離・責務境界・横断方針を、現行実装から逆起こしして明記し、改修時の設計のブレを防ぐため"
@@ -41,8 +41,8 @@ related_documents:
   - 更新検知（リンク集合のSHA-256比較）
   - 更新ページのスクリーンショット取得（メール添付用、永続保存用）
   - 更新通知メールとエラー通知メールの送信
-  - 閉域公開対応のWeb管理画面およびHTTP API（プロファイル別URL管理、手動スキャン起動・ジョブ履歴閲覧、`config.yaml` 編集、永続スクリーンショット閲覧、ログ末尾閲覧、`control-sync-ui` 状態同期連携）
-  - SQLite（`data/web_cheacker.db`）による URL 監視状態・スキャンジョブ履歴・同期リレー用状態の管理。Web API とスキャンの CLI は、どちらも `SQLiteStateStore` を通して読み書きする（Web API なしでもスキャンできる）。旧 `cheacker_url.json` は、プロファイルごとに一度だけ取り込む
+  - 閉域公開対応のWeb管理画面およびHTTP API（プロファイル別URL管理、手動スキャン起動・ジョブ履歴閲覧、`config.yaml` 編集、永続スクリーンショット閲覧、ログ末尾閲覧）
+  - SQLite（`data/web_cheacker.db`）による URL 監視状態・スキャンジョブ履歴・プロファイル設定の管理。Web API とスキャンの CLI は、どちらも `SQLiteStateStore` を通して読み書きする（Web API なしでもスキャンできる）。旧 `cheacker_url.json` は、プロファイルごとに一度だけ取り込む
   - 検索結果ページの品質評価（SQS: Search Quality Score）。監視本流から分離した任意機能として `search_quality` パッケージに置く
   - Google検索結果の妥当性検証スクリプト（`search_quality/search_and_validate.py`。補助ツール）
 - **対象外範囲**: 次は本書の対象外とする。
@@ -66,7 +66,7 @@ related_documents:
   - 通知手段はメールのみで、メールアカウントは Gmail を前提とする。
   - 永続データはローカルファイルと SQLite（`data/web_cheacker.db`、WAL モード）を併用する。監視 URL とスキャン結果の正本は SQLite の1つで、スキャンの CLI も SQLite を読み書きするため、Web API を使用しない CLI 単体運用ができる。旧 `cheacker_url.json` は取り込み元であり、各プロファイルで一度だけ読む。
   - SQLite のスキーマは版（`PRAGMA user_version`）と互換の印（`schema_meta`）を持つ。新しい DB は最新の形で作るが、版が古い DB は、運用者が移行のコマンド（`storage.migrate_cli`）で移行するまで開けない（ADR-005）。
-  - Web 管理画面（`web/`）のビルドには Node.js（22 系想定）および `libs/control-sync-ui` サブモジュールのビルドが必要。ビルド成果物（`web/dist/`）は Python 側の `aiohttp` サーバーが静的配信する。
+  - Web 管理画面（`web/`）のビルドには Node.js（22 系想定）が必要。ビルド成果物（`web/dist/`）は Python 側の `aiohttp` サーバーが静的配信する。
   - 本書は現行実装の挙動を記述する。ADR-004/005 で決定し、まだ実装していない方針は 1.4 にまとめる。
 - **主要な非機能要件**: 値は現行実装の設定・定数から読み取った現状値であり、正式な合意値ではない。
 
@@ -95,7 +95,7 @@ NFR-004 のうち URL の変更とスキャン結果の保全は、監視 URL �
 | 4    | 連番ページ（`page-N`）では最新ページが移動していく                                              |   中   | URL内のページ番号を検出し、ページ内リンクの最大番号のページへ最大3回まで追従する                                                                                                                                | 正規表現による判定のため、独自のURL規則には対応できない                                                                                                                                                         | C-004（web_type_chk） | WCM-DD-001                      |
 | 5    | 1URLの失敗で全体が止まる、または結果を失う                                                      |   高   | URL単位で例外を隔離し、スキャン直後に保存する。失敗時は次回Fullスキャンを促す                                                                                                                                   | 最上位境界のみ広い例外捕捉を許可する（ADR-002）                                                                                                                                                                 | C-002、C-003          | ADR-002                         |
 | 6    | 検索結果ページが「結果なし」でも更新扱いになる                                                  |   低   | 品質評価（SQS）で「結果なし」を判定する。埋め込みモデルを使うため任意の追加依存とする                                                                                                                           | 容量の大きい依存（`torch` 系）を既定インストールから外した。品質評価は `search_quality` へ分離し、監視本流とは未連携                                                                                            | C-006                 | WCM-DD-001                      |
-| 7    | 外部端末からURL管理・設定・手動スキャンができず、`cheacker_url.json` の同時編集・上書きで変更が失われる（#115） |   高   | Tailscale閉域VPN＋フェイルクローズBearer認証付きの `aiohttp` Web API と React 管理画面（`@ops-ui/kit` / `@wcm/web-cheacker`）を提供し、SQLite（WAL + `BEGIN IMMEDIATE`）を、Web API とスキャンの CLI が共通で読み書きする（正本は SQLite の1つ） | `cheacker_tool.html` のローカルディレクトリ選択制約を解消し、`scan_jobs` で二重起動を防止する。Web API なしでも CLI がスキャンできるようにし、同期リレーは任意で `@csu/relay`（`libs/control-sync-ui`）を接続する設計とする | C-010、C-011、C-012   | ADR-003、WCM-DD-001、WCM-DS-001 |
+| 7    | 外部端末からURL管理・設定・手動スキャンができず、`cheacker_url.json` の同時編集・上書きで変更が失われる（#115） |   高   | Tailscale閉域VPN＋フェイルクローズBearer認証付きの `aiohttp` Web API と React 管理画面（`@ops-ui/kit` / `@wcm/web-cheacker`）を提供し、SQLite（WAL + `BEGIN IMMEDIATE`）を、Web API とスキャンの CLI が共通で読み書きする（正本は SQLite の1つ） | `cheacker_tool.html` のローカルディレクトリ選択制約を解消し、`scan_jobs` で二重起動を防止する。Web API なしでも CLI がスキャンできるようにする | C-010、C-011、C-012   | ADR-003、ADR-004、WCM-DD-001、WCM-DS-001 |
 
 ### 1.3 本書のSSOT範囲と文書境界
 
@@ -110,7 +110,7 @@ NFR-004 のうち URL の変更とスキャン結果の保全は、監視 URL �
 
 [ADR-004](../adr/ADR-004_web-ui-data-ownership-and-change-notification.md) と [ADR-005](../adr/ADR-005_db-schema-migration-and-compatibility.md) で、複数の端末で管理画面を使うための設計を決めた（#117）。本節は、その決定のうち本書の範囲（全体方針、責務、依存の向き）に当たるものと、実装の作業との対応を示す。1.1〜1.3、2章、3章は現行実装のままとし、各作業の実装と同時に該当する節へ反映して、本節の行を消す。
 
-ADR-004 2.2（認証なしの起動を認めない）と `screenshot.temporary_dir` の廃止は、ホットフィックスで実装済みであり、本書へ反映済みである（Rev.0.9）。D-1（スキーマの版管理・互換の印・移行）は実装済みで、1.1、2.2（C-010）、3.1、3.2 に反映した（Rev.0.11）。D-2（監視 URL の正本の一本化、#115）も実装済みで、1.1、1.2、2.1、2.2、3.1、3.2 に反映した（Rev.0.12）。D-3（設定の SQLite 化）も実装済みで、2.1、2.2、3.1、3.2 に反映した（Rev.0.13）。D-5（スキャンのジョブ管理）も実装済みで、2.1、3.1、3.2 に反映した（Rev.0.14）。取り消しは、失敗（`failed`）と区別する終了状態 `cancelled` にし、画面にも取り消しの操作を足した（取り消しの API までを D-5 で実装した）。D-7（管理用 CLI）も実装済みで、2.2（C-013）、3.1 に反映した（Rev.0.15）。
+ADR-004 2.2（認証なしの起動を認めない）と `screenshot.temporary_dir` の廃止は、ホットフィックスで実装済みであり、本書へ反映済みである（Rev.0.9）。D-1（スキーマの版管理・互換の印・移行）は実装済みで、1.1、2.2（C-010）、3.1、3.2 に反映した（Rev.0.11）。D-2（監視 URL の正本の一本化、#115）も実装済みで、1.1、1.2、2.1、2.2、3.1、3.2 に反映した（Rev.0.12）。D-3（設定の SQLite 化）も実装済みで、2.1、2.2、3.1、3.2 に反映した（Rev.0.13）。D-5（スキャンのジョブ管理）も実装済みで、2.1、3.1、3.2 に反映した（Rev.0.14）。取り消しは、失敗（`failed`）と区別する終了状態 `cancelled` にし、画面にも取り消しの操作を足した（取り消しの API までを D-5 で実装した）。D-7（管理用 CLI）も実装済みで、2.2（C-013）、3.1 に反映した（Rev.0.15）。D-6（relay の部品の削除）も実装済みで、1.1、1.2 #7、2.1、2.2（C-010〜C-012）、3.1、4 に反映した（Rev.0.17）。
 
 #### 業務データの正本と書き手（実装後の姿）
 
@@ -123,7 +123,6 @@ ADR-004 2.2（認証なしの起動を認めない）と `screenshot.temporary_d
 
 - C-002（スキャン CLI）が C-010（`SQLiteStateStore`）に依存するようになる。向きは C-002 → C-010 の一方向で、C-010 は C-002 を知らない。
 - C-011（正本サーバー）は、`SQLiteStateStore` が書き込みと同じトランザクションの中で上げた版番号を読み、接続中の端末へ SSE で配る。配る処理は、ストアとジョブの処理から分ける。
-- C-011 から `/api/relay-store/*` と `/relay` の中継を、C-012 から relay の部品（`@wcm/relay-server`、`libs/control-sync-ui`、`useControlSync`、`SyncStatusPill`）を削除する。
 - 管理用 CLI を新しい入口として置き、Web API なしで URL、設定、ジョブ、DB の移行を扱う。
 
 #### 実装の作業と、書き換える節
@@ -133,7 +132,6 @@ ADR-004 2.2（認証なしの起動を認めない）と `screenshot.temporary_d
 | 作業 | 内容                            | 本書で書き換える節                                                           | 正本                     |
 | :--- | :------------------------------ | :--------------------------------------------------------------------------- | :----------------------- |
 | D-4  | 変更通知（SSE）                 | 1.1 対象範囲、2.1、2.2（C-011、C-012）                                       | ADR-004 2.5              |
-| D-6  | relay の部品の削除              | 1.1、1.2 #7、2.1、2.2（C-010〜C-012）、3.1、4                                | ADR-004 2.3              |
 | D-8  | Web API なしの運用手順          | 3.1（README とあわせて更新する）                                             | ADR-004 2.4              |
 
 ---
@@ -149,9 +147,8 @@ flowchart TD
         Tailscale["Tailscale 閉域VPN<br/>(tailscale serve / Tailnet)"]
     end
 
-    subgraph WebLayer ["Web API・同期レイヤー"]
+    subgraph WebLayer ["Web API・ストレージレイヤー"]
         WebAPI["Web API / 静的配信<br/>(src/web_api/server.py + auth.py)"]
-        Relay["@csu/relay 同期リレー<br/>(libs/control-sync-ui / 任意)"]
         Storage["SQLiteStateStore<br/>(src/storage/sqlite_store.py)"]
     end
 
@@ -186,7 +183,7 @@ flowchart TD
     end
 
     subgraph Store ["ローカルストレージ"]
-        DB[("data/web_cheacker.db<br/>urls, scan_jobs, profile_config, relay_*")]
+        DB[("data/web_cheacker.db<br/>urls, scan_jobs, profile_config")]
         UserFiles[("users/名前/<br/>mail.yaml<br/>旧 cheacker_url.json・config.yaml 取り込み元")]
         Common[("users/config.yaml<br/>共通の設定")]
         Images[("users/名前/data/images")]
@@ -202,7 +199,6 @@ flowchart TD
 
     Browser -->|HTTPS / Bearer| Tailscale
     Tailscale -->|HTTP プロキシ| WebAPI
-    Browser -.->|VITE_RELAY_URL 指定時| Relay
     WebAPI -->|認証検証 / API / SPA静的配信| Storage
     Storage <-->|WAL + BEGIN IMMEDIATE| DB
     Storage -.->|旧 cheacker_url.json・config.yaml を一度だけ取り込み| UserFiles
@@ -252,7 +248,6 @@ flowchart TD
   2. URL 一覧の参照・追加・削除は `SQLiteStateStore` を通じて `urls` テーブルへ反映される（`cheacker_url.json` は書かない）。旧ファイルがあれば、最初の利用時に一度だけ取り込む。
   3. 設定の取得・保存は `SQLiteStateStore` を通じて `profile_config` テーブルへ反映される（`config.yaml` は書かない）。保存は、変えた節だけを節ごとの版番号付きで送る `PATCH` で行い、版番号が1つでも違えば何も保存せずに 409 を返す。旧来の `PUT` は互換のため残す（非推奨）。
   4. 手動スキャン起動時は、旧ファイル（`cheacker_url.json`、`config.yaml`）の取り込みを確かめ（読めないファイルがあれば断る）、`scan_jobs` テーブルで同一プロファイルの二重実行を排他したうえで（時間切れのジョブは先に `failed` にする）、`src/web-cheackerV3.py` を、同じ DB を使うよう環境変数 `WCM_DB_PATH` を、登録したジョブを引き継ぐよう環境変数 `WCM_JOB_ID` を渡して、サブプロセスとして非同期実行する。スキャン結果とジョブの終了は CLI が DB へ直接書くため、終了後の再同期は無い。CLI が自分でジョブを終えずに終了したときだけ、正本サーバーが条件付きで `failed` にする。ジョブの一覧・取得の前には、時間切れのジョブを `failed` にする。実行中のジョブは、`POST /api/scans/{job_id}/cancel` で取り消せる（画面の「取り消し」から呼ぶ。取り消したジョブは `cancelled` になり、失敗とは区別される）。
-  5. `VITE_RELAY_URL` が構成された場合は `@ops-ui/kit` の `useControlSync` を介して `@csu/relay` へ接続し、IndexedDB 永続化を伴う同期状態をヘッダに表示する（未設定時は API 直結モードで動作する）。
 
 ### 2.2 コンポーネント責務マッピング
 
@@ -267,9 +262,9 @@ flowchart TD
 | C-007            | 通知（`NotificationManager`、`mail`、`text_struct`）                                                                     | 通知種別の可否判断、HTML本文の生成、SMTP送信。送信の実体は `src/mail/test_send_mail.py`（既存テスト・互換性維持のため現行モジュール名を継続）                                                                                                                                      | C-003 の設定に依存。外部SMTPへ接続する                                                                                                   | WCM-DD-001 §3.9                  |
 | C-008            | 横断基盤（`src/utils`: `setup_logger.py`、`util_str.py`、`file_handler.py`）                                             | ロガー構成、パス・ファイルの自動作成、ドメイン別JSON保存                                                                                                                                                                                                                           | 全コンポーネントから利用される。依存先は標準ライブラリのみ                                                                               | WCM-DD-001 §3.10                 |
 | C-009            | 検索妥当性検証（`src/search_quality/search_and_validate.py`）                                                            | Google検索結果の上位URLを品質評価にかけ、妥当なページを選別する補助ツール                                                                                                                                                                                                          | C-006（品質評価）に依存。監視本流とは独立して単体実行する                                                                                | WCM-DD-001 §3.8                  |
-| C-010            | SQLite状態ストア（`src/storage/sqlite_store.py`）                                                                        | SQLite（`data/web_cheacker.db`）による URL 状態・スキャンジョブ排他/履歴・`@csu/relay` 用永続化（ルーム/イベント/冪等応答/重複除去）、旧 `cheacker_url.json` とプロファイルの `config.yaml` の一度だけの取り込み、プロファイルの設定の節ごとの解決と版番号付きの保存（一元定義 `config/config_schema.json` と `app_config.py` による検査）、スキャン結果の行ごとの更新、`atomic_write_text` による原子保存、スキーマの版管理・互換判定・移行（`migration.py`、`migrate_cli.py`） | 標準ライブラリ（`sqlite3`、`tempfile`）と PyYAML に依存。C-002、C-003、C-011、C-013 から利用される                                                                  | WCM-DD-001 §3.11、WCM-DS-001 §11 |
-| C-011            | Web API・認証・中継プロキシ（`src/web_api/server.py`、`src/web_api/auth.py`）                                            | フェイルクローズ Bearer 認証（`AuthConfig`）、レート制限、REST API、`/api/relay-store/*` ストアブリッジ、`/relay/*` SSE対応リバースプロキシ、非同期スキャンジョブ起動と起動時リカバリ、画像・ログ配信、`web/dist/` SPA 静的配信                                                    | C-010、aiohttp に依存。サブプロセスとして C-002 を起動し、任意で `@wcm/relay-server` へ中継                                      | WCM-DD-001 §3.11〜3.12           |
-| C-012            | Web管理UI・リレー（`web/packages/ops-ui-kit`、`web/apps/web-cheacker`、`web/apps/relay-server`、`libs/control-sync-ui`） | `@ops-ui/kit` 汎用運用UI、 `@wcm/web-cheacker` コンソール、および `@wcm/relay-server`（`AsyncRelayCore` + `HttpRelayStore`）による状態同期連携                                                                                                                                     | C-011（HTTP/Bearer・`/api/relay-store/*`）および `/relay` 経由で接続。成果物は `web/dist/`・`web/apps/*/dist/` へ出力                    | WCM-DD-001 §3.13                 |
+| C-010            | SQLite状態ストア（`src/storage/sqlite_store.py`）                                                                        | SQLite（`data/web_cheacker.db`）による URL 状態・スキャンジョブ排他/履歴、旧 `cheacker_url.json` とプロファイルの `config.yaml` の一度だけの取り込み、プロファイルの設定の節ごとの解決と版番号付きの保存（一元定義 `config/config_schema.json` と `app_config.py` による検査）、スキャン結果の行ごとの更新、`atomic_write_text` による原子保存、スキーマの版管理・互換判定・移行（`migration.py`、`migrate_cli.py`） | 標準ライブラリ（`sqlite3`、`tempfile`）と PyYAML に依存。C-002、C-003、C-011、C-013 から利用される                                                                  | WCM-DD-001 §3.11、WCM-DS-001 §11 |
+| C-011            | Web API・認証・静的配信（`src/web_api/server.py`、`src/web_api/auth.py`）                                                | フェイルクローズ Bearer 認証（`AuthConfig`）、レート制限、REST API、非同期スキャンジョブ起動と起動時リカバリ、画像・ログ配信、`web/dist/` SPA 静的配信                                                                                               | C-010、aiohttp に依存。サブプロセスとして C-002 を起動する                                                                          | WCM-DD-001 §3.11〜3.12           |
+| C-012            | Web管理UI（`web/packages/ops-ui-kit`、`web/apps/web-cheacker`）                                                          | `@ops-ui/kit` 汎用運用UI、および `@wcm/web-cheacker` コンソール                                                                                                                                                                                      | C-011（HTTP/Bearer）経由で接続。成果物は `web/dist/`・`web/apps/web-cheacker/dist/` へ出力                                        | WCM-DD-001 §3.13                 |
 | C-013            | 管理用 CLI（`src/storage/admin_cli.py`、`scripts/admin.sh`、`scripts/admin.bat`） | Web API なしで、URL の一覧・追加・削除、設定の表示・変更・共通の設定へ戻す、プロファイルの DB のデータの削除、ジョブの取り消し、DB の移行、前の版へ戻すための書き出しと取り込み直しを行う運用者向けの入口。スキャンの CLI（C-002）とは別で、`User` は使わない | C-010（`SQLiteStateStore`、`migrate_cli`）に依存する一方向。C-002、C-011 を呼ばない。公開I/Fは `main()`（コマンド起動） | WCM-DD-001 §3.14 |
 
 依存は監視本流が C-002 → C-003/C-004/C-007/C-008、Web 管理系が C-012 → C-011 → C-010（およびサブプロセス経由で C-002）、管理用 CLI が C-013 → C-010 の一方向で、循環はない。`search_quality` から `content_extractor` への一方向の依存だけがあり、逆はない。Python アプリケーションのソースはすべて `src/` 配下に置き、各パッケージはトップレベルのパッケージ（`content_extractor`、`search_quality`、`mail`、`text_struct`、`utils`、`storage`、`web_api`）として解決される。そのため `src/` が import パスに含まれることを前提とする（スクリプトとして起動する場合は `src/` が自動で先頭に入り、Web API モジュール起動時は `PYTHONPATH=src` または `uv run` 環境下のパス設定を用い、テストでは `pyproject.toml` の `pythonpath` で担保する）。
@@ -281,19 +276,19 @@ flowchart TD
 ### 3.1 実行前提環境
 
 - **対応OS**: Windows を主とする。CI は Linux（Python / Node.js）で実行される。`core.py` の Proactor 設定は Windows 限定の処理である。
-- **ランタイム要件**: Python 3.10 以上（`pyproject.toml` の `requires-python`）。Web UI ビルド時のみ Node.js（CI は 22 系）と `libs/control-sync-ui` サブモジュールが必要。
-- **依存管理・パッケージマネージャーの正本**: Python は `pyproject.toml` と `uv.lock`（`uv` 推奨）。手順は [python_setup.md](../setup/python_setup.md) と [dependency_management.md](../setup/dependency_management.md)。Web UI は `web/package.json`（npm workspaces）および `libs/control-sync-ui/package.json`。
+- **ランタイム要件**: Python 3.10 以上（`pyproject.toml` の `requires-python`）。Web UI ビルド時のみ Node.js（CI は 22 系）が必要。
+- **依存管理・パッケージマネージャーの正本**: Python は `pyproject.toml` と `uv.lock`（`uv` 推奨）。手順は [python_setup.md](../setup/python_setup.md) と [dependency_management.md](../setup/dependency_management.md)。Web UI は `web/package.json`（npm workspaces）。
 - **外部依存ツール**: Chromium（`playwright install` で導入）。品質評価を使う場合のみ `quality` 追加依存（`scikit-learn`、`sentence-transformers`）が必要。閉域リモート公開には Tailscale（必要に応じ `tailscale serve`）を使用する。
 - **実行エントリポイントと運用起動**:
   - **CLI 単体実行**: `python src/web-cheackerV3.py <ユーザー名>`（省略時 `jav`）。相対パス（`users/`、`log/`、`data/`）はカレントディレクトリ基準で解決されるため、プロジェクトルートで実行する（メール用一時画像は OS 一時ディレクトリ配下へ実行ごとに生成・削除）。Web API や環境変数は不要。URL の状態とスキャン結果は SQLite（`data/web_cheacker.db`。環境変数 `WCM_DB_PATH` で変更できる）に読み書きし、設定も、この DB から節ごとに解決する。旧 `cheacker_url.json` とプロファイルの `config.yaml` があれば、プロファイルごとに一度だけ取り込む（取り込んだあとは、ファイルを書き換えても反映されない）。DB のスキーマの版が古いときは終了コード 78、取り込み元の旧ファイルが読めないときは終了コード 81、同じプロファイルのスキャンがすでに実行中のときは終了コード 82、ジョブを失った（取り消し・時間切れ）ときは終了コード 83 で終了する。直接起動した CLI も `scan_jobs` に記録されるため、OS のタスクと Web からの起動を、同じプロファイルで重ねても、後から起動した側が終了コード 82 で止まる。
-  - **Web UI ビルド（UI 同梱配信時）**: サブモジュール（`npm --prefix libs/control-sync-ui ci && npm --prefix libs/control-sync-ui run build`）を事前ビルドした上で、`npm --prefix web run build` により `web/dist/` を生成する（`aiohttp` が `web/dist/index.html` を検出して SPA を配信する）。
+  - **Web UI ビルド（UI 同梱配信時）**: `npm --prefix web ci && npm --prefix web run build` により `web/dist/` を生成する（`aiohttp` が `web/dist/index.html` を検出して SPA を配信する）。
   - **Web API サーバー起動**: `PYTHONPATH=src python -m web_api.server --host 127.0.0.1 --port 8080`（既定ホスト `127.0.0.1`、ポート `8080`、ベースディレクトリ `.`）。閉域公開時は実行マシンをスリープさせない運用とし、`tailscale serve` 等でループバック上のサーバーを Tailnet へ公開する。DB のスキーマの版が古いときは、移行のコマンドを案内して終了コード 78 で終了する。
-  - **DB スキーマの移行**: 版が古い DB は、Web API サーバーと OS の定期タスク（スキャン）を止めてから、プロジェクトのルートで `PYTHONPATH=src python -m storage.migrate_cli --db data/web_cheacker.db` を実行して移行する。`--dry-run` で内容だけを確かめられる。移行のあと、`users/*/cheacker_url.json` と `users/*/config.yaml` を一度だけ取り込む（読めないファイルがあれば終了コード 81）。バックアップは `data/` に作られる（Git 管理外）。未終了のスキャンジョブがあるときは、確かめたうえで `--confirm-fail-running-jobs` を付ける。
+  - **DB スキーマの移行**: 版が古い DB は、Web API サーバーと OS の定期タスク（スキャン）を止めてから、プロジェクトのルートで `PYTHONPATH=src python -m storage.migrate_cli --db data/web_cheacker.db` を実行して移行する。`--dry-run` で内容だけを確かめられる。移行のあと、`users/*/cheacker_url.json` と `users/*/config.yaml` を一度だけ取り込む（読めないファイルがあれば終了コード 81）。バックアップは `data/` に作られる（Git 管理外）。未終了のスキャンジョブがあるときは確かめたうえで `--confirm-fail-running-jobs` を、不要になった `relay_*` の表に行が残っているときは確かめたうえで `--confirm-drop-relay-tables` を付ける。
   - **管理用 CLI（Web API なしの運用）**: プロジェクトのルートで `PYTHONPATH=src python -m storage.admin_cli <コマンド>`（ラッパーは `scripts/admin.sh`、`scripts/admin.bat`）。URL の一覧・追加・削除（`url`）、設定の表示・変更・共通の設定へ戻す（`config`）、プロファイルの DB のデータの削除（`profile delete-data`）、ジョブの一覧と取り消し（`job`）、DB の移行（`migrate`。`storage.migrate_cli` へ引数をそのまま渡す）、前の版へ戻すための書き出し（`export`）と取り込み直し（`import`）を行う。破壊的な操作（`profile delete-data`、`import`）は確認を求め、実行中のジョブがあれば断る。`import` は、置き換える前に DB のバックアップを取る。終了コードは 78〜83 を再利用し、84〜87 を足す（WCM-DD-001 §3.1）。
 - **必要な設定・環境変数**:
   - **設定ファイル**: `users/<名前>/mail.yaml`（`notification.type=email` の場合に必須。`none` の場合は不要）、共通の `users/config.yaml`（任意）。プロファイルの `users/<名前>/config.yaml` は旧版の取り込み元で、最初の一度だけ DB へ取り込む（以後は DB が正本。設定の変更は Web 管理画面、または Web API なしの管理用 CLI の `config set` から行う）。
   - **Web API 認証環境変数（`AuthConfig`）**: `WCM_AUTH_TOKEN`（静的 Bearer トークン）、`WCM_AUTH_PASSWORD`（平文ログインパスワード）または `WCM_AUTH_PASSWORD_HASH`（`pbkdf2_sha256$...` 形式のハッシュ推奨）の少なくとも1つが常に必須（未設定時は例外送出で起動拒否＝フェイルクローズ）。再起動を跨いで署名付きトークンを維持する場合は `WCM_TOKEN_SECRET` を固定設定する（未設定時は起動ごとに乱数生成され、再起動で既発行トークンが失効する）。有効期限は `WCM_TOKEN_TTL_SECONDS`（既定 `86400` 秒、最小 `60` 秒）。
-  - **UI 接続・同期設定（任意）**: ビルド時環境変数 `VITE_API_BASE_URL`（未指定時は同一オリジン）、`VITE_RELAY_URL`（`@csu/relay` 接続先。未指定時はリレー無効の API 直結モード）。
+  - **UI 接続設定（任意）**: ビルド時環境変数 `VITE_API_BASE_URL`（未指定時は同一オリジン）。
 - **品質目標・品質ゲート**: NFR-007 を参照。実行条件と合格基準は環境・開発基盤仕様書（未作成）を正本とする。
 
 ### 3.2 安全回路・システム境界方針
@@ -347,7 +342,7 @@ flowchart TD
 - **拡張時のルール**:
   - 監視本流の制御は C-002、ページ解析は C-004 に置き、C-004 から C-002・C-003・C-007 へは依存しない（逆方向の依存を作らない）。
   - Web 管理層（C-011 / C-012）は C-010（`SQLiteStateStore`）およびサブプロセス境界の C-002 を利用し、抽出コア（C-004）の内部へ直接依存しない。`mail.yaml` の認証情報は Web API へ露出させない。
-  - フロントエンドの汎用UI部品（認証ゲート、APIクライアント、設定エディタ、ジョブパネル、ログビューア、`control-sync-ui` 連携）は `@ops-ui/kit` に置き、Web更新チェッカー固有の画面・API呼び出し・設定スキーマは `@wcm/web-cheacker` に分離する。
+  - フロントエンドの汎用UI部品（認証ゲート、APIクライアント、設定エディタ、ジョブパネル、ログビューア）は `@ops-ui/kit` に置き、Web更新チェッカー固有の画面・API呼び出し・設定スキーマは `@wcm/web-cheacker` に分離する。
   - 外部サイトへアクセスする処理は、`robots.txt` の確認を経由する。新しい取得経路を追加する場合も同じ確認を入れる。ただし、監視本流から独立した補助ツール `search_quality/search_and_validate.py` は例外とし、Googleの検索ページを `robots.txt` の確認なしで開く。
   - 新しい通知手段を追加する場合は C-007 に閉じ込め、`notification.type` で切り替える。
   - 1URLの失敗が全体へ波及しないよう、URL単位の境界以外では広い例外捕捉を使わない（ADR-002）。
@@ -391,3 +386,4 @@ flowchart TD
 | Rev.0.14 | 2026-12-04 | xzyozi | #117 D-5（ADR-004 2.6）の実装に伴い、スキャンのジョブの持ち主を CLI にした。2.1 の流れ（ジョブの確保と終了、Web からの起動と取り消し）、3.1 の終了コード 82・83、3.2 の排他制御（部分一意インデックス、生きていることを示す時刻と時間切れ、条件付きの更新）と失敗時保全契約（起動時の一括 `failed` の廃止、ジョブを失った CLI の動き）、NFR-004 を改め、1.4 から D-5 を削除。「CLI の直接実行は `scan_jobs` に記録されない」という記述を解消 |
 | Rev.0.15 | 2026-12-07 | xzyozi | #117 D-7（ADR-004 2.4）の実装に伴い、管理用 CLI（C-013）を 2.2 に追加し、3.1 に実行エントリポイントと、設定の変更手段（Web API なしの管理用 CLI）を反映した。1.4 から D-7 を削除 |
 | Rev.0.16 | 2026-12-07 | xzyozi | スキャンの取り消しを、失敗（`failed`）と区別する終了状態 `cancelled` にし、画面に取り消しの操作を足したことを、2.1 の流れ（CLI の終了、Web からの取り消し）に反映した。frontmatter の version を、改版履歴に合わせて 0.16 にした |
+| Rev.0.17 | 2026-12-27 | xzyozi | #117 D-6（ADR-004 2.3 / ADR-005 2.4）の実装に伴い、`libs/control-sync-ui` サブモジュール、`@wcm/relay-server`、`/api/relay-store/*`、`/relay` プロキシ、`useControlSync` / `SyncStatusPill`、SQLite の `relay_*` 操作と関連環境変数を削除した構成へ 1.1、1.2 #7、2.1、2.2（C-010〜C-012）、3.1（`--confirm-drop-relay-tables` 追記、ビルド・環境変数整理）、4 を更新し、1.4 から D-6 を削除した |

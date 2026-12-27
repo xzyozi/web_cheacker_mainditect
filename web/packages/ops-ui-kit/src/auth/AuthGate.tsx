@@ -7,7 +7,6 @@ export interface AuthGateProps {
   subtitle?: string;
   children: (ctx: {
     authEnabled: boolean;
-    relayEnabled: boolean;
     subject: string;
     logout: () => void;
   }) => ReactNode;
@@ -17,7 +16,6 @@ type AuthMode = "password" | "token";
 
 export function AuthGate({ client, title, subtitle, children }: AuthGateProps) {
   const [status, setStatus] = useState<"checking" | "authenticated" | "login_required">("checking");
-  const [relayEnabled, setRelayEnabled] = useState(false);
   const [subject, setSubject] = useState("operator");
   const [mode, setMode] = useState<AuthMode>("password");
   const [secretInput, setSecretInput] = useState("");
@@ -29,7 +27,6 @@ export function AuthGate({ client, title, subtitle, children }: AuthGateProps) {
     setErrorMsg(null);
     try {
       const health = await client.requestJson<HealthResponse>("/api/health");
-      setRelayEnabled(Boolean(health.relay_enabled));
       if (!health.auth_configured) {
         client.tokenStore.clearToken();
         setErrorMsg("サーバー側の認証設定が無効なため利用できません（フェイルクローズ）。");
@@ -167,5 +164,5 @@ export function AuthGate({ client, title, subtitle, children }: AuthGateProps) {
     );
   }
 
-  return <>{children({ authEnabled: true, relayEnabled, subject, logout })}</>;
+  return <>{children({ authEnabled: true, subject, logout })}</>;
 }

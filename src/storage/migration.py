@@ -185,7 +185,31 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ON scan_jobs (profile) WHERE status IN ('queued', 'running')",
         ),
     ),
+    Migration(
+        version=5,
+        description=(
+            "不要になった relay の4つの表"
+            "（relay_rooms・relay_events・relay_control_responses・relay_event_dedup）を削除する"
+        ),
+        # 前の版（版 4 以下）のコードは /api/relay-store/* と SQLiteStateStore.relay_* を持ち、
+        # relay_* の表が無い DB を安全に使えないため互換の印を 5 に上げる（ADR-004 2.3 / ADR-005 2.4）
+        min_compatible_version=5,
+        statements=(
+            "DROP TABLE IF EXISTS relay_rooms",
+            "DROP TABLE IF EXISTS relay_events",
+            "DROP TABLE IF EXISTS relay_control_responses",
+            "DROP TABLE IF EXISTS relay_event_dedup",
+        ),
+    ),
 )
+
+RELAY_TABLES: tuple[str, ...] = (
+    "relay_rooms",
+    "relay_events",
+    "relay_control_responses",
+    "relay_event_dedup",
+)
+RELAY_DROP_VERSION = 5
 
 # 同じプロファイルの未終了のジョブを1件に限る部分一意インデックスを足した版。これより前の DB には、
 # 同じプロファイルの未終了のジョブが複数ある場合があり、インデックスを作れない
@@ -232,25 +256,44 @@ class MigrationBlockedError(SchemaError):
 
     exit_code = EXIT_MIGRATION_BLOCKED
 
-    def __init__(self, db_path: Path, running_jobs: list[dict[str, str]], *, duplicate: bool = False) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        running_jobs: list[dict[str, str]],
+        *,
+        duplicate: bool = False,
+        relay_row_counts: dict[str, int] | None = None,
+    ) -> None:
         self.db_path = db_path
         self.running_jobs = running_jobs
-        listed = "、".join(f"{j['id']}（{j['profile']}、{j['status']}、開始 {j['started_at']}）" for j in running_jobs)
-        if duplicate:
-            message = (
-                f"同じプロファイルに未終了のスキャンジョブが複数あります（{len(running_jobs)} 件）: {listed}。"
-                "未終了のジョブを1件に限るインデックスを作れません。動いているジョブがないことを確かめたうえで、"
-                "--confirm-fail-running-jobs を付けて再実行してください"
-                "（プロファイルごとに最も新しい1件を残し、古いジョブを failed にして移行します）。"
+        self.relay_row_counts = dict(relay_row_counts or {})
+        parts: list[str] = []
+        if running_jobs:
+            listed = "、".join(
+                f"{j['id']}（{j['profile']}、{j['status']}、開始 {j['started_at']}）" for j in running_jobs
             )
-        else:
-            message = (
-                f"未終了のスキャンジョブが {len(running_jobs)} 件あります: {listed}。"
-                "前の版の記録には生きていることを示す時刻がなく、動いているかを判定できません。"
-                "動いていないことを確かめたうえで、--confirm-fail-running-jobs を付けて再実行してください"
-                "（これらのジョブを failed にして移行します）。"
+            if duplicate:
+                parts.append(
+                    f"同じプロファイルに未終了のスキャンジョブが複数あります（{len(running_jobs)} 件）: {listed}。"
+                    "未終了のジョブを1件に限るインデックスを作れません。動いているジョブがないことを確かめたうえで、"
+                    "--confirm-fail-running-jobs を付けて再実行してください"
+                    "（プロファイルごとに最も新しい1件を残し、古いジョブを failed にして移行します）。"
+                )
+            else:
+                parts.append(
+                    f"未終了のスキャンジョブが {len(running_jobs)} 件あります: {listed}。"
+                    "前の版の記録には生きていることを示す時刻がなく、動いているかを判定できません。"
+                    "動いていないことを確かめたうえで、--confirm-fail-running-jobs を付けて再実行してください"
+                    "（これらのジョブを failed にして移行します）。"
+                )
+        non_empty_relay = {name: count for name, count in self.relay_row_counts.items() if count > 0}
+        if non_empty_relay:
+            summary = "、".join(f"{name}: {count} 件" for name, count in non_empty_relay.items())
+            parts.append(
+                f"削除対象の relay の表に行が残っています（{summary}）。"
+                "不要であることを確かめたうえで --confirm-drop-relay-tables を付けて再実行してください。"
             )
-        super().__init__(message)
+        super().__init__(" ".join(parts))
 
 
 @dataclass(frozen=True)
@@ -287,6 +330,10 @@ class MigrationReport:
     # running_jobs の意味。all: 版 0 の未終了のジョブすべて、duplicate: 同じプロファイルに未終了のジョブが複数ある分
     running_jobs_kind: Literal["", "all", "duplicate"] = ""
     failed_jobs: int = 0
+    jobs_blocked: bool = False
+    relay_row_counts: dict[str, int] = field(default_factory=dict)
+    relay_blocked: bool = False
+    dropped_relay_tables: list[str] = field(default_factory=list)
     min_compatible_version: int | None = None
     backup_path: Path | None = None
 
@@ -476,12 +523,24 @@ def backup_database(db_path: Path, now: datetime) -> Path:
     return candidate
 
 
+def _count_relay_table_rows(conn: sqlite3.Connection) -> dict[str, int]:
+    """存在する relay の4つの表ごとの件数を返す（削除前の確認表示用、ADR-005 2.4）。"""
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    counts: dict[str, int] = {}
+    for table in RELAY_TABLES:
+        if table in tables:
+            row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+            counts[table] = int(row[0]) if row is not None else 0
+    return counts
+
+
 def _migrate_locked(
     conn: sqlite3.Connection,
     db_path: Path,
     *,
     dry_run: bool,
     confirm_fail_running_jobs: bool,
+    confirm_drop_relay_tables: bool,
     now: datetime,
 ) -> MigrationReport:
     state = inspect_database(conn)
@@ -515,10 +574,25 @@ def _migrate_locked(
         # 同じプロファイルに未終了のジョブが複数あると、未終了のジョブを1件に限るインデックスを作れない
         report.running_jobs, duplicate_to_fail = _list_duplicate_unfinished_jobs(conn)
         report.running_jobs_kind = "duplicate" if report.running_jobs else ""
-    if report.running_jobs and not confirm_fail_running_jobs:
+
+    if not created and decision.from_version < RELAY_DROP_VERSION:
+        report.relay_row_counts = _count_relay_table_rows(conn)
+
+    jobs_need_confirm = bool(report.running_jobs and not confirm_fail_running_jobs)
+    relay_needs_confirm = bool(
+        any(count > 0 for count in report.relay_row_counts.values()) and not confirm_drop_relay_tables
+    )
+    if jobs_need_confirm or relay_needs_confirm:
         if not dry_run:
-            raise MigrationBlockedError(db_path, report.running_jobs, duplicate=report.running_jobs_kind == "duplicate")
+            raise MigrationBlockedError(
+                db_path,
+                report.running_jobs if jobs_need_confirm else [],
+                duplicate=report.running_jobs_kind == "duplicate",
+                relay_row_counts=report.relay_row_counts if relay_needs_confirm else None,
+            )
         report.blocked = True
+        report.jobs_blocked = jobs_need_confirm
+        report.relay_blocked = relay_needs_confirm
 
     if not dry_run and not created:
         report.backup_path = backup_database(db_path, now)
@@ -560,6 +634,8 @@ def _migrate_locked(
     else:
         applied = _apply_migrations(conn, decision.from_version)
         report.min_compatible_version = _write_version_and_mark(conn, applied, state.min_compatible_version)
+        if any(m.version == RELAY_DROP_VERSION for m in applied):
+            report.dropped_relay_tables = [t for t in RELAY_TABLES if t in report.relay_row_counts]
     report.applied = [f"版 {m.version}: {m.description}" for m in applied]
     return report
 
@@ -569,6 +645,7 @@ def migrate_database(
     *,
     dry_run: bool = False,
     confirm_fail_running_jobs: bool = False,
+    confirm_drop_relay_tables: bool = False,
     now: datetime | None = None,
 ) -> MigrationReport:
     """DB を最新のスキーマへ移行する。ドライランは同じ処理を流して ROLLBACK し、何も変えない。"""
@@ -589,6 +666,7 @@ def migrate_database(
                 path,
                 dry_run=dry_run,
                 confirm_fail_running_jobs=confirm_fail_running_jobs,
+                confirm_drop_relay_tables=confirm_drop_relay_tables,
                 now=moment,
             )
             conn.execute("ROLLBACK" if dry_run or report.up_to_date else "COMMIT")
