@@ -5,9 +5,9 @@ document_number: "WCM-DS-001"
 document_role: "normative"
 ssot_scope: "persistent_data"
 status: "draft"
-version: "0.15"
+version: "0.16"
 created_at: "2026-11-24"
-updated_at: "2026-12-07"
+updated_at: "2026-12-27"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Web更新チェッカーが永続化・読込するファイルおよびSQLiteデータベースの構造、保存状態、原子置換、排他制御、設定の既定値を定義するため"
@@ -31,8 +31,8 @@ related_documents:
 
 本システムがディスクへ書き込む、またはディスクから読み込むデータの構造を定義する。モジュール間で受け渡すメモリ上のデータ（DTO）および Web API の入出力表現は WCM-DD-001 を正本とする。
 
-- **対象範囲**: SQLiteデータベース（`data/web_cheacker.db`: `urls`, `scan_jobs`, `schema_meta`, `url_imports`, `profile_config`, `revision_sequence`, `config_imports`, `relay_rooms`, `relay_events`, `relay_control_responses`, `relay_event_dedup`）、取り込み元の旧URL状態ファイル（`cheacker_url.json`）、通知設定、アプリ設定（共通の `users/config.yaml`、取り込み元のプロファイルの `config.yaml`、設定の一元定義 `config/config_schema.json`）、画像、一時フォルダ、ドメイン別抽出結果、ログ、品質評価設定。
-- **対象外範囲**: 認証用環境変数（`WCM_AUTH_*`、`WCM_TOKEN_SECRET`、`WCM_TOKEN_TTL_SECONDS` は実行時メモリ上のみで扱い永続化しない。仕様は WCM-BD-001 / WCM-DD-001）、プロジェクト管理のためのファイル（`pyproject.toml`、`uv.lock`、`web/package.json` 等は環境・開発基盤の範囲）、ブラウザ側 IndexedDB（`ops-ui-sync` はクライアント一時キャッシュ）。
+- **対象範囲**: SQLiteデータベース（`data/web_cheacker.db`: `urls`, `scan_jobs`, `schema_meta`, `url_imports`, `profile_config`, `revision_sequence`, `config_imports`）、取り込み元の旧URL状態ファイル（`cheacker_url.json`）、通知設定、アプリ設定（共通の `users/config.yaml`、取り込み元のプロファイルの `config.yaml`、設定の一元定義 `config/config_schema.json`）、画像、一時フォルダ、ドメイン別抽出結果、ログ、品質評価設定。
+- **対象外範囲**: 認証用環境変数（`WCM_AUTH_*`、`WCM_TOKEN_SECRET`、`WCM_TOKEN_TTL_SECONDS` は実行時メモリ上のみで扱い永続化しない。仕様は WCM-BD-001 / WCM-DD-001）、プロジェクト管理のためのファイル（`pyproject.toml`、`uv.lock`、`web/package.json` 等は環境・開発基盤の範囲）。
 - **本書の正本範囲**: `persistent_data`。
 - **記述の基準**: 本書は現行実装の挙動を記述する。ADR-004/005 で決定し、まだ実装していない変更は 1.3 にまとめる。
 
@@ -95,10 +95,11 @@ D-5（スキャンのジョブ管理）も実装済みで、4.2、11.2、11.4 �
 
 D-7（管理用 CLI）も実装済みで、前の版へ戻すための書き出しの形式と、取り込み直しの扱いを 11.5 に定めた。10章と 11.4 にあった「書き出す手段は D-7 まで無い」という記述は、これに合わせて書き換えた。
 
+D-6（relay の部品の削除）も実装済みで、不要になった `relay_*` の4つの表をスキーマの版 5 で削除し、1.1、11.1、11.2、11.4（版 5）に反映した。
+
 | 作業 | 本書で書き換える節  | 変更の内容                                                                                                                                                                                                                                                                               | 正本                     |
 | :--- | :------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------- |
 | D-4  | 11.2                | 版番号の表を足す（値は、D-3 で足した DB 全体で1つの通し番号 `revision_sequence` から振る）。版番号はプロファイルと種類（監視 URL、ジョブ、設定の節）ごとに持ち、行は消さない | ADR-004 2.5              |
-| D-6  | 1.1、1.2、11.2      | relay の4つの表（`relay_rooms`、`relay_events`、`relay_control_responses`、`relay_event_dedup`）を、移行のときに消す                                                                                                                                                                     | ADR-004 2.3、ADR-005 2.4 |
 
 変わらないもの: `mail.yaml`（3章）、抽出結果ファイル（5章）、画像ファイル（7章）、ログファイル（8章）、品質評価の設定ファイル（9章）。
 
@@ -307,7 +308,7 @@ Fullスキャン成功のたびに、`DOMTreeSt.to_dict()` の結果をUTF-8の�
 
 ## 11. SQLite データベース（`data/web_cheacker.db`）
 
-Web 管理画面・HTTP API における URL 監視状態、スキャンジョブ排他・履歴、および将来の `@csu/relay` 永続状態を管理する SQLite データベース。Git 管理対象外（`data/` 配下）。
+Web 管理画面・HTTP API における URL 監視状態、プロファイル設定、スキャンジョブ排他・履歴を管理する SQLite データベース。Git 管理対象外（`data/` 配下）。
 
 ### 11.1 接続・PRAGMA 構成
 
@@ -402,44 +403,6 @@ Web 管理画面・HTTP API における URL 監視状態、スキャンジョ�
 | `source_name`   | `TEXT`    | 不可 | -      | 取り込んだファイルの名前（`config.yaml`）                              |
 | `section_count` | `INTEGER` | 不可 | -      | ファイルにあった、許可する節の数（既定値で作った節は含まない）         |
 
-#### `relay_rooms` テーブル（`@csu/relay` `RelayStorePort` ルーム状態用）
-
-| カラム名     | 型     | NULL  | 既定値 | 制約・内容                                                                               |
-| :----------- | :----- | :---: | :----- | :--------------------------------------------------------------------------------------- |
-| `room_key`   | `TEXT` | 不可  | -      | `PRIMARY KEY`（`"<tenantId>\u0000<roomId>"`）。同期ルーム識別子                          |
-| `state_json` | `TEXT` | 不可  | -      | ルーム状態スナップショット JSON（`controlSeq`, `control`, `leaseExpiresAt`, `eventSeq`） |
-| `updated_at` | `TEXT` | 不可  | -      | 最終更新時刻（ISO 8601 UTC）                                                             |
-
-#### `relay_events` テーブル（`@csu/relay` `RelayStorePort` イベント履歴用）
-
-| カラム名       | 型        | NULL  | 既定値   | 制約・内容                                                     |
-| :------------- | :-------- | :---: | :------- | :------------------------------------------------------------- |
-| `id`           | `INTEGER` | 不可  | 自動採番 | `PRIMARY KEY AUTOINCREMENT`                                    |
-| `room_key`     | `TEXT`    | 不可  | -        | 同期ルーム識別子。`UNIQUE(room_key, seq)` の一部               |
-| `seq`          | `INTEGER` | 不可  | -        | ルーム内イベント連番。`UNIQUE(room_key, seq)` の一部           |
-| `payload_json` | `TEXT`    | 不可  | -        | イベントペイロード JSON（`targetId`, `eventId`, `payload` 等） |
-| `created_at`   | `TEXT`    | 不可  | -        | 記録時刻（ISO 8601 UTC）                                       |
-
-#### `relay_control_responses` テーブル（制御更新の冪等応答キャッシュ用）
-
-| カラム名      | 型        | NULL  | 既定値 | 制約・内容                                         |
-| :------------ | :-------- | :---: | :----- | :------------------------------------------------- |
-| `room_key`    | `TEXT`    | 不可  | -      | 複合主キー（`PRIMARY KEY (room_key, request_id)`） |
-| `request_id`  | `TEXT`    | 不可  | -      | クライアント発行リクエスト識別子                   |
-| `control_seq` | `INTEGER` | 不可  | -      | 確定済み `controlSeq`                              |
-| `expires_at`  | `INTEGER` | 不可  | -      | キャッシュ有効期限（エポックミリ秒）               |
-
-- インデックス: `idx_relay_control_responses_expires`（`relay_control_responses(expires_at)`）。
-
-#### `relay_event_dedup` テーブル（`(targetId, eventId)` 重複排除用）
-
-| カラム名    | 型        | NULL  | 既定値 | 制約・内容                                                  |
-| :---------- | :-------- | :---: | :----- | :---------------------------------------------------------- |
-| `room_key`  | `TEXT`    | 不可  | -      | 複合主キー（`PRIMARY KEY (room_key, target_id, event_id)`） |
-| `target_id` | `TEXT`    | 不可  | -      | 送信元ターゲット識別子                                      |
-| `event_id`  | `TEXT`    | 不可  | -      | クライアントイベント識別子                                  |
-| `event_seq` | `INTEGER` | 不可  | -      | 割当済み `seq`（重複再送時に同一値返却）                    |
-
 ### 11.3 旧ファイル（`users/<プロファイル>/cheacker_url.json`、`users/<プロファイル>/config.yaml`）の取り込み
 
 URL の状態の正本は `urls` 表の1つである。Web API とスキャンの CLI は、どちらも `SQLiteStateStore` を通して読み書きし、`cheacker_url.json` を書かない（ADR-004 2.4）。旧版が作った `cheacker_url.json` は、プロファイルごとに一度だけ取り込む。
@@ -480,7 +443,7 @@ URL の状態の正本は `urls` 表の1つである。Web API とスキャン�
 
 - スキーマの版は `PRAGMA user_version` に持つ。コードが知っている最新の版は、`src/storage/migration.py` の `MIGRATIONS` の最後の版である。
 - 互換の印（`schema_meta` の `min_compatible_version`）は、「この DB を安全に使える、最も古いスキーマの版」である。前の版でも使える変更では上げず、前の版では使えない変更をするときだけ、その変更の版まで上げる。印は移行と同じトランザクションで書き、下げない。
-- 新しい DB は、版を記録する前の形（`urls`、`scan_jobs`、`relay_*`）に、`MIGRATIONS` を順に流して作る。
+- 新しい DB は、版を記録する前の形（`urls`、`scan_jobs`、旧 `relay_*`）に、`MIGRATIONS` を順に流して作る（版 5 で `relay_*` は削除される）。
 
 **版の一覧**
 
@@ -491,8 +454,9 @@ URL の状態の正本は `urls` 表の1つである。Web API とスキャン�
 | 2    |    1     | 旧 `cheacker_url.json` の取り込み記録の表 `url_imports` を追加する   | D-2          |
 | 3    |    3     | プロファイルの設定の表 `profile_config`、DB 全体で1つの通し番号の表 `revision_sequence`、`config.yaml` の取り込み記録の表 `config_imports` を追加する | D-3          |
 | 4    |    3     | `scan_jobs` に、生きていることを示す時刻の列 `heartbeat_at`（NULL を許す）と、同じプロファイルの未終了のジョブを1件に限る部分一意インデックス `idx_scan_jobs_active_profile` を追加する | D-5          |
+| 5    |    5     | 不要になった relay の4つの表（`relay_rooms`・`relay_events`・`relay_control_responses`・`relay_event_dedup`）を削除する | D-6          |
 
-ADR-005 2.5 が「スキーマ 1」として並べる内容（設定の節の表、版番号の表、取り込みの記録、`scan_jobs` の列とインデックス、relay の表の削除）は、D-2〜D-6 の各作業が、版を1つずつ上げて足す。取り込みの記録は、D-2 が版 2 で（URL）、D-3 が版 3 で（設定）足した。設定の節の表と、DB 全体で1つの通し番号は、D-3 が版 3 で足した（版番号の表は D-4 が足す）。`scan_jobs` の列とインデックスは、D-5 が版 4 で足した。各作業は、下の「変更ごとの確認」を、その版の行に書く。
+ADR-005 2.5 が「スキーマ 1」として並べる内容（設定の節の表、版番号の表、取り込みの記録、`scan_jobs` の列とインデックス、relay の表の削除）は、D-2〜D-6 の各作業が、版を1つずつ上げて足す。取り込みの記録は、D-2 が版 2 で（URL）、D-3 が版 3 で（設定）足した。設定の節の表と、DB 全体で1つの通し番号は、D-3 が版 3 で足した（版番号の表は D-4 が足す）。`scan_jobs` の列とインデックスは、D-5 が版 4 で足した。relay の表の削除は、D-6 が版 5 で行った。各作業は、下の「変更ごとの確認」を、その版の行に書く。
 
 **変更ごとの確認（前の版でも使える変更の3つの条件）**
 
@@ -502,6 +466,7 @@ ADR-005 2.5 が「スキーマ 1」として並べる内容（設定の節の表
 | 2    | 可。前の版は `url_imports` を読み書きしない | 可。前の版は `urls` を入れ直すが、`url_imports` には触れない | 可。`cheacker_url.json` へは、管理用 CLI の `export` で書き出せる（11.5）。書き出さずに前の版へ戻すと、新しい版でのスキャン結果は前の版に見えない |
 | 3    | 可。前の版は `profile_config`・`revision_sequence`・`config_imports` を読み書きしない | 可。前の版は新しい3つの表に触れない | 不可。前の版はプロファイルの `config.yaml` を読むが、取り込んだファイルは `.imported` に名前が変わっているため、前の版はプロファイルの設定を読めずに共通の設定で動き、メール通知や撮影が始まることがある。前の版の内容を取り込める形で書き出す手段（`export`。効いている値をすべての節に書いた `config.yaml`）と、戻ってきたときの取り込み直し（`import`）は、管理用 CLI に用意した（11.5）。書き出し忘れても安全なよう、互換の印を 3 に上げ、前の版のコードがこの DB を開かないようにした |
 | 4    | 可。前の版（版 3）は `heartbeat_at` を読み書きしない。前の版は `scan_jobs` を列名で読み、`INSERT` は列を明記するため、列が1つ増えても動く。部分一意インデックスは読み取りに影響しない | 可。前の版の `scan_jobs` への書き込みは、列を明記した `INSERT`（登録）と、指定した列だけを変える `UPDATE`（終了、起動時の一括 `failed`）で、`heartbeat_at` を消さない。前の版は、登録の前に、同じプロファイルに未終了のジョブがないことを、同じ `BEGIN IMMEDIATE` の中で確かめるため、部分一意インデックスに反する `INSERT` をしない。前の版の起動時の `fail_interrupted_jobs` は、CLI（版 4）が持つ未終了のジョブも `failed` にするが、変わるのはジョブの履歴だけで、保存済みの URL・設定は失われない（持ち主の CLI は、次の時刻の更新で気づき、結果を保存せずに終わる。再実行で取り直せる） | 可。前の版が書く内容は `scan_jobs` の行（ジョブの履歴）だけである。`heartbeat_at` が `NULL` のまま残った未終了の行は、`started_at` で時間切れになり、`failed` になる。前の版は同じプロファイルに未終了のジョブを2件作らないため、戻ってきたときにインデックスと矛盾する行は無い。以上から、互換の印は 3 のまま上げない |
+| 5    | 不可。前の版（版 4 以下）のコードは `/api/relay-store/*` と `SQLiteStateStore.relay_*` を持ち、`relay_*` の表を参照する | 不可。前の版は `relay_*` の表がある前提で読み書きする | 不可。削除した `relay_*` の行は戻らない。版 4 以下のコードが版 5 の DB を誤って開かないよう、互換の印を 5 に上げる |
 
 **移行の置き場所と成果物**
 
@@ -510,6 +475,7 @@ ADR-005 2.5 が「スキーマ 1」として並べる内容（設定の節の表
 - バックアップは、DB と同じディレクトリに `<DB のファイル名>.bak-<UTC の日時 YYYYMMDDTHHMMSSZ>` として作る（同じ秒に重なるときは末尾に `-1` から連番を付ける）。DB と同じ内容を含むため、DB と同じく Git の管理外（`data/`）に置く。古いバックアップを消す仕組みは無い。運用者が整理する。
 - 版 0 の DB に未終了（`queued` / `running`）のジョブがあるときは、移行を始めずに止まる（前の版の記録には、生きていることを示す時刻がなく、動いているかを判定できない）。動いていないことを確かめたうえで `--confirm-fail-running-jobs` を付けると、それらを `failed`（`error_message` に運用者の確認を記録）にして移行する。
 - 版 1〜3 の DB で、同じプロファイルに未終了のジョブが2件以上あるときも、部分一意インデックス（版 4）を作れないため、移行を始めずに止まり、そのジョブの一覧を示す。確認のフラグを付けると、プロファイルごとに最も新しい1件を残し、古い分を `failed` にして移行する。プロファイルごとに1件ずつなら止まらない（`heartbeat_at` が `NULL` のまま残り、`started_at` から時間切れになる）。
+- 版 4 以前の DB を版 5 へ移行するときは、削除対象の `relay_*` の4つの表（`relay_rooms`・`relay_events`・`relay_control_responses`・`relay_event_dedup`）ごとの残存件数を表示する（ADR-005 2.4）。4つの表がすべて 0 件なら確認なしで削除して移行でき、1行でも残っている場合は `MigrationBlockedError`（終了コード 80）で止まる。不要であることを確かめたうえで `--confirm-drop-relay-tables` を付けて再実行すると削除して移行する。
 
 ### 11.5 前の版へ戻すための書き出しと、取り込み直し
 
@@ -546,7 +512,7 @@ ADR-005 2.5 が「スキーマ 1」として並べる内容（設定の節の表
 - [x] URL状態の列定義、必須性、補正、状態分類を記入した。
 - [x] 原子置換と排他制御の契約、およびその限界を記入した。
 - [x] 設定の既定値とGit管理区分、機密情報の扱いを記入した。
-- [x] SQLite スキーマ（`urls`・`scan_jobs`・`schema_meta`・`url_imports`・`profile_config`・`revision_sequence`・`config_imports`・`relay_*`）と、旧ファイル（`cheacker_url.json`、`config.yaml`）の取り込みルールを記入した。
+- [x] SQLite スキーマ（`urls`・`scan_jobs`・`schema_meta`・`url_imports`・`profile_config`・`revision_sequence`・`config_imports`）と、旧ファイル（`cheacker_url.json`、`config.yaml`）の取り込みルールを記入した。
 - [x] 具象ソースコードを掲載していない。
 
 ---
@@ -570,3 +536,4 @@ ADR-005 2.5 が「スキーマ 1」として並べる内容（設定の節の表
 | Rev.0.13 | 2026-12-07 | xzyozi | #117 D-7（ADR-004 2.4）の実装に伴い、前の版へ戻すための書き出しの形式（`cheacker_url.json`、効いている値をすべての節に書いた `config.yaml`）と、取り込み直しの扱い（バックアップ、版番号、`.imported` の上書き）を 11.5 に追加した。10章と 11.4 の「D-7 まで書き出す手段が無い」を、管理用 CLI の `export` / `import` への参照に改め、1.3 から D-7 を削除 |
 | Rev.0.14 | 2026-12-07 | xzyozi | #117 D-3 の画面側の実装に伴い、6章の「画面の `configSchema.ts` の範囲・選択肢」の記述から、`screenshot.enabled` の初期値が画面と異なる旨を削除した（画面の初期値を偽に合わせ、一元定義との一致を画面のテストで比べる） |
 | Rev.0.15 | 2026-12-07 | xzyozi | `scan_jobs.status` に、取り消しによる終了を表す `cancelled` を足した（失敗の `failed` と区別する）。この列に `CHECK` 制約はないため、スキーマの版は変えない。frontmatter の version を改版履歴に合わせて 0.15 にした |
+| Rev.0.16 | 2026-12-27 | xzyozi | #117 D-6（ADR-004 2.3 / ADR-005 2.4）の実装に伴い、11.2 から `relay_*` の4テーブル定義を削除し、11.4 に版 5（`relay_*` テーブル削除、互換の印 5、残存行確認と `--confirm-drop-relay-tables`）を追加した。1.1、11.1、12 を更新し、1.3 から D-6 を削除した |

@@ -29,12 +29,3 @@ export {
 } from "./components/SchemaConfigEditor.js";
 export { formatDateTime, type FormatDateTimeOptions } from "./format/formatDateTime.js";
 export { AppShell, type AppShellProps, type NavItem } from "./layout/AppShell.js";
-export { SyncStatusPill, type SyncStatusPillProps } from "./sync/SyncStatusPill.js";
-export {
-  useControlSync,
-  type ControlSyncHandle,
-  type Reducer,
-  type StoredEvent,
-  type SyncState,
-  type UseControlSyncOptions,
-} from "./sync/useControlSync.js";

@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { OpsApiClient, createMemoryTokenStore } from "@ops-ui/kit";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { WebCheackerConsole, resolveApiBaseUrl, resolveRelayUrl, urlHostLabel } from "../src/App.js";
+import { WebCheackerConsole, resolveApiBaseUrl, urlHostLabel } from "../src/App.js";
 
 function jsonRes(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -262,41 +262,6 @@ describe("WebCheackerConsole", () => {
     expect(patchBodies[1]?.sections.scan).toEqual({ revision: 4, value: { worker_threads: 5, timeout_per_url: 60 } });
   });
 
-  it("/api/health の relay_enabled=true を自動検出して /relay を使用する（明示 relayUrl が優先）", async () => {
-    const sameOriginClient = new OpsApiClient({ tokenStore: createMemoryTokenStore() });
-    const remoteClient = new OpsApiClient({
-      baseUrl: "http://127.0.0.1:8080/",
-      tokenStore: createMemoryTokenStore(),
-    });
-    expect(resolveRelayUrl(undefined, false, sameOriginClient)).toBeUndefined();
-    expect(resolveRelayUrl(undefined, true, sameOriginClient)).toBe("/relay");
-    expect(resolveRelayUrl(undefined, true, remoteClient)).toBe("http://127.0.0.1:8080/relay");
-    expect(resolveRelayUrl("https://custom.relay.local", true, sameOriginClient)).toBe("https://custom.relay.local");
-    expect(resolveRelayUrl("https://custom.relay.local", false, sameOriginClient)).toBe("https://custom.relay.local");
-
-    const fetchMock = vi.fn<typeof fetch>(async (input) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/api/health")) {
-        return jsonRes({ status: "ok", auth_configured: true, relay_enabled: true });
-      }
-      if (url.endsWith("/api/auth/me")) return jsonRes({ subject: "operator" });
-      if (url.endsWith("/api/profiles")) return jsonRes({ profiles: ["jav"] });
-      if (url.endsWith("/api/profiles/jav/urls")) return jsonRes({ profile: "jav", urls: [] });
-      if (url.endsWith("/api/profiles/jav/config")) return jsonRes({ profile: "jav", source: "default", config: {} });
-      if (url.endsWith("/api/profiles/jav/scans")) return jsonRes({ profile: "jav", jobs: [] });
-      return jsonRes({ error: "not_found" }, 404);
-    });
-
-    const client = createAuthenticatedClient(fetchMock);
-    render(<WebCheackerConsole client={client} />);
-
-    // relay_enabled=true の場合、Sync: API直結 ではなくリレー同期モードへ入る
-    expect(await screen.findByText("監視対象 URL が登録されていません")).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.queryByText("Sync: API直結")).not.toBeInTheDocument();
-    });
-  });
-
   it("実行中のスキャンを取り消すと、POST /api/scans/{id}/cancel を呼び、一覧が「取り消されました」になる", async () => {
     let jobStatus = "running";
     const cancelCalls: string[] = [];
@@ -365,7 +330,6 @@ describe("WebCheackerConsole", () => {
         tokenStore: createMemoryTokenStore(),
       });
       expect(subpathClient.buildUrl("/api/health")).toBe("/web-checker/api/health");
-      expect(resolveRelayUrl(undefined, true, subpathClient)).toBe("/web-checker/relay");
     } finally {
       meta.remove();
     }
@@ -402,7 +366,7 @@ describe("WebCheackerConsole", () => {
       const url = typeof input === "string" ? input : input.toString();
       calledUrls.push(url);
       if (url.endsWith("/api/health")) {
-        return jsonRes({ status: "ok", auth_configured: true, relay_enabled: false });
+        return jsonRes({ status: "ok", auth_configured: true });
       }
       return jsonRes({ error: "unauthorized" }, 401);
     });

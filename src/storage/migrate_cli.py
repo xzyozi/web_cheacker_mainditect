@@ -54,15 +54,27 @@ def _print_report(report: MigrationReport) -> None:
             print(f"  - {job['id']}（{job['profile']}、{job['status']}、開始 {job['started_at']}）")
         if duplicate:
             print("  （確認のうえで進めると、プロファイルごとに最も新しい1件を残し、古いジョブを failed にします）")
+    if report.relay_row_counts:
+        print("削除予定の relay の表（ADR-005 2.4）:")
+        for table, count in report.relay_row_counts.items():
+            print(f"  - {table}: {count} 件")
     if report.blocked:
+        reasons: list[str] = []
+        if report.jobs_blocked:
+            reasons.append("未終了のジョブがある場合は --confirm-fail-running-jobs")
+        if report.relay_blocked:
+            reasons.append("relay の表に行が残っている場合は --confirm-drop-relay-tables")
         print(
-            "このまま実行すると、未終了のジョブがあるため止まります。"
-            "確かめたうえで --confirm-fail-running-jobs を付けてください。"
+            "このまま実行すると、運用者の確認が必要なため止まります。"
+            + (" / ".join(reasons) if reasons else "確認フラグ")
+            + " を付けてください。"
         )
     if report.dry_run:
         return
     if report.failed_jobs:
         print(f"未終了のジョブ {report.failed_jobs} 件を failed にしました。")
+    if report.dropped_relay_tables:
+        print(f"不要になった relay の表を削除しました: {', '.join(report.dropped_relay_tables)}")
     if report.backup_path is not None:
         print(f"バックアップ: {report.backup_path}（DB と同じく Git の管理外に置くこと）")
     print("移行が完了しました。")
@@ -203,6 +215,11 @@ def main(argv: list[str] | None = None) -> int:
         "（版 0 の DB は未終了のすべて、版 1〜3 の DB は同じプロファイルで重なっている古い分）",
     )
     parser.add_argument(
+        "--confirm-drop-relay-tables",
+        action="store_true",
+        help="relay の4つの表に行が残っていても削除することを確かめたうえで移行する",
+    )
+    parser.add_argument(
         "--base-dir",
         default=".",
         help="プロジェクトのルート。この下の users/<プロファイル>/ の cheacker_url.json と config.yaml を取り込む"
@@ -216,6 +233,7 @@ def main(argv: list[str] | None = None) -> int:
             args.db,
             dry_run=args.dry_run,
             confirm_fail_running_jobs=args.confirm_fail_running_jobs,
+            confirm_drop_relay_tables=args.confirm_drop_relay_tables,
         )
     except FileNotFoundError as exc:
         print(f"エラー: {exc}", file=sys.stderr)

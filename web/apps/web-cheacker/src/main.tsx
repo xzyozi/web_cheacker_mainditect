@@ -8,10 +8,8 @@ const client = new OpsApiClient({
   baseUrl: resolveApiBaseUrl(import.meta.env.VITE_API_BASE_URL as string | undefined),
 });
 
-const relayUrl = (import.meta.env.VITE_RELAY_URL as string | undefined)?.trim() || undefined;
-
 createRoot(document.getElementById("root") as HTMLElement).render(
   <StrictMode>
-    <WebCheackerConsole client={client} relayUrl={relayUrl} />
+    <WebCheackerConsole client={client} />
   </StrictMode>,
 );
